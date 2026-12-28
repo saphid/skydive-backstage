@@ -8,3 +8,6 @@ __pycache__/
 *.local
 .env*
 .venv/
+/evals/runs/
+/evals/agent/
+/evals/corpus/

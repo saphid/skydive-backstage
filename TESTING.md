@@ -18,6 +18,10 @@ Use the bundled demo or copies of the [sample files](examples). Test one thing a
 | Use a second screen, full screen, a non-US keyboard or an existing shortcut binding. | Can you summon, type into and dismiss the panel? Check whether focus returns to the right app. |
 | Try a photo of a receipt and a scanned PDF in another language. | Check dates, decimals and text order against the original. Use invented details. |
 
+## Repeatable workflow evaluations
+
+[Run real workflow checks](evals/README.md) against two versions, inspect failures, and score finished documents separately from tool lookups.
+
 ## Automated checks
 
 Run the three commands under [Build from source](README.md#build-from-source). The unit suite uses temporary files and mocked services. The packaged suite runs with a disposable home and no developer tools on PATH. It exercises the demo, verifies the caption text in three decoded frames with Vision, checks the audio and video streams, checks PDF order and checks output collisions. The tests use no personal accounts. The first OCR call can take a while as macOS prepares its models.

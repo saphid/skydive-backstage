@@ -1,0 +1,110 @@
+[
+  {
+    "id": "mac-setup",
+    "title": "Set up a new Mac",
+    "why": "Recreate the three official download links actually saved in TextEdit. The first OBS search previously returned clothing.",
+    "source": "Backstage README, commit 71a7c6d and the original saved RTF",
+    "task": "Save the official download page for OBS Studio, HandBrake and VLC on Mac, one labelled HTTPS link per line. Do not download any apps.",
+    "baseline": "Use a signed-out browser to look up each app, then save the list in TextEdit.",
+    "inputs": {},
+    "steps": [
+      {
+        "command": "web official OBS Studio Mac download page",
+        "retry": "web OBS Studio download",
+        "expect": [
+          "https://obsproject\\.com/download\\b"
+        ]
+      },
+      {
+        "command": "web HandBrake download",
+        "expect": [
+          "https://handbrake\\.fr/downloads\\.php"
+        ]
+      },
+      {
+        "command": "web VLC macOS download VideoLAN",
+        "expect": [
+          "https://www\\.videolan\\.org/vlc/"
+        ]
+      }
+    ],
+    "answer": {
+      "require": [
+        "OBS.*obsproject",
+        "HandBrake.*handbrake\\.fr",
+        "VLC.*videolan"
+      ],
+      "reject": [],
+      "urls": [
+        "https://obsproject.com/download",
+        "https://handbrake.fr/downloads.php",
+        "https://www.videolan.org/vlc/"
+      ]
+    },
+    "artifact": null,
+    "screen_ok": true
+  },
+  {
+    "id": "release-guide",
+    "title": "Verify the published installer",
+    "why": "The actual v1.2.0 install guide needs the direct ZIP link and a digest that matches the file. The answer was calculated from the downloaded archive.",
+    "source": "https://github.com/saphid/skydive-backstage/releases/download/v1.2.0/Backstage-Apple-Silicon.zip",
+    "task": "Insert a Markdown link labelled with the ZIP filename, followed by the full SHA-256 on its own line, in the Download section. Preserve the rest of INSTALL.md.",
+    "baseline": "Use the release page already open in Chrome, then save in VS Code.",
+    "inputs": {},
+    "steps": [
+      {
+        "command": "release saphid/skydive-backstage | .zip",
+        "expect": [
+          "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.2\\.0/Backstage-Apple-Silicon\\.zip\\)",
+          "4e0f391c8bcc0ca5a9bc51c40acd7da3febf7d746713ff57e6832679e04589a0"
+        ]
+      }
+    ],
+    "answer": {
+      "require": [
+        "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.2\\.0/Backstage-Apple-Silicon\\.zip\\)",
+        "(?m)^.*\\b4e0f391c8bcc0ca5a9bc51c40acd7da3febf7d746713ff57e6832679e04589a0\\b"
+      ],
+      "reject": [],
+      "urls": [
+        "https://github.com/saphid/skydive-backstage/releases/download/v1.2.0/Backstage-Apple-Silicon.zip"
+      ]
+    },
+    "artifact": null,
+    "screen_ok": true
+  },
+  {
+    "id": "shorts-sources",
+    "title": "Audit published support links",
+    "why": "The public guide cites official support pages. Recover the canonical YouTube and Reddit URLs for a maintenance review, not a third-party how-to.",
+    "source": "https://quitshorts.com",
+    "task": "Find the official help pages for the YouTube Shorts feed limit and Reddit autoplay. Save both canonical links, one per line.",
+    "baseline": "Search the web in a browser and compare to the source links in the guide.",
+    "inputs": {},
+    "steps": [
+      {
+        "command": "web YouTube Shorts feed limit YouTube Help",
+        "expect": [
+          "support\\.google\\.com/youtube/answer/16671528"
+        ]
+      },
+      {
+        "command": "web Reddit Help Reduce Motion and Autoplay",
+        "expect": [
+          "support\\.reddithelp\\.com/.*38312409545492"
+        ]
+      }
+    ],
+    "answer": {
+      "require": [
+        "https://support\\.google\\.com/youtube/answer/16671528",
+        "https://support\\.reddithelp\\.com/.*38312409545492"
+      ],
+      "reject": [],
+      "urls": null
+    },
+    "artifact": null,
+    "screen_ok": true
+  }
+]
