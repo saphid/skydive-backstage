@@ -5,6 +5,15 @@ let mint = NSColor(srgbRed: 0.41, green: 0.90, blue: 0.78, alpha: 1)
 let fog = NSColor(srgbRed: 0.70, green: 0.76, blue: 0.83, alpha: 1)
 let ink = NSColor(srgbRed: 0.055, green: 0.09, blue: 0.14, alpha: 1)
 let commands = """
+  QUEUE    /    press Return for each independent command
+  #2    ·    view the full second result, then pick or retry if needed
+  all    ·    see every request     copy 2    ·    copy result 2 and hide
+  clear    ·    discard finished results     cancel waiting    ·    stop queued work
+
+  ACTIVITY    /    optional public purpose, up to 52 characters
+  [Check support references] links Gmail schedule emails
+  Right-click the menu bar icon for recent activity.
+
   TRY IT    /    type demo for a six-second video, tools to check the install
   read 1 | ~/Downloads/scan.pdf    ·    or use a photo
   resize 1200 jpeg | ~/Downloads/image.png
@@ -53,32 +62,13 @@ class Palette: NSPanel {
   override var canBecomeKey: Bool { true }
   override func cancelOperation(_ sender: Any?) { orderOut(nil) }
 }
-struct LinkChoice: Codable {
-  let title: String
-  let url: String
-}
-struct LinkSlot: Codable {
-  let publisher, topic, status: String
-  let selected, source: String?
-  let trace: [String]
-  let choices: [LinkChoice]
-}
-struct Followup: Encodable {
-  let command: String
-  let slots: [LinkSlot]
-}
-struct Result: Decodable {
-  var title: String
-  var text: String
-  var ok: Bool
-  var slots: [LinkSlot]?
-  var linkLines: String?
-}
+@MainActor
 final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate {
   let panel = Palette(
-    contentRect: NSRect(x: 0, y: 0, width: 610, height: 166), styleMask: [.borderless],
+    contentRect: NSRect(x: 0, y: 0, width: 490, height: 114), styleMask: [.borderless],
     backing: .buffered, defer: false)
   let root = NSView()
+  let activity = ActivityPanel()
   let input = NSTextField()
   let title = NSTextField(labelWithString: "")
   let hint = NSTextField(labelWithString: "")
@@ -89,16 +79,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   let copyResult = NSButton()
   let copyLines = NSButton()
   let help = NSButton()
+  let resultsButton = NSButton()
   var tray: NSStatusItem!
   var keyRef: EventHotKeyRef?
-  var busy = false
+  var queue = RequestQueue()
+  var busy: Bool { queue.outstanding > 0 }
+  var latest: Result? { queue.selected?.result }
+  var notice: String?
+  var lastView = ""
+  var lastCount = 0
   var helping = false
   var unread = false
-  var latest: Result?
-  var pending: [LinkSlot]?
   let optionalTools = [
     ("Firecrawl", "Use Firecrawl Cloud for public search misses"),
-    ("Ardia", "Use Ardia HTTP to retry unreadable public pages")
+    ("Ardia", "Use Ardia HTTP to retry unreadable public pages"),
   ]
 
   @objc func changeTool(_ sender: NSMenuItem) {
@@ -132,10 +126,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     v.autoresizingMask = [.minYMargin]
     root.addSubview(v)
   }
+  // Reopening the app via Finder can activate it before show() runs.
+  // Keep only the last foreground application for returning keyboard focus.
+  @objc private func rememberForeground(_ notification: Notification) {
+    guard
+      let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
+        as? NSRunningApplication,
+      application.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    else { return }
+    oldApp = application
+  }
+
   func applicationDidFinishLaunching(_ n: Notification) {
+    oldApp = NSWorkspace.shared.frontmostApplication
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(rememberForeground(_:)),
+      name: NSWorkspace.didActivateApplicationNotification, object: nil)
     tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     tray.button?.target = self
-    for (key, _) in optionalTools where CommandLine.arguments.contains("--enable-" + key.lowercased()) {
+    for (key, _) in optionalTools
+    where CommandLine.arguments.contains("--enable-" + key.lowercased()) {
       UserDefaults.standard.register(defaults: [key: true])
     }
     tray.button?.action = #selector(trayClick)
@@ -155,7 +165,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     root.frame = panel.contentView!.bounds
     panel.contentView = root
     root.wantsLayer = true
-    root.layer!.cornerRadius = 20
+    root.layer!.cornerRadius = 16
     root.layer!.backgroundColor = ink.cgColor
     root.layer!.borderWidth = 1
     root.layer!.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
@@ -163,54 +173,57 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     logo.image = NSImage(systemSymbolName: "rectangle.stack.fill", accessibilityDescription: nil)
     logo.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
     logo.contentTintColor = mint
-    place(logo, 20, 17, 24, 24)
-    place(label("Backstage", .systemFont(ofSize: 16, weight: .semibold), .white), 51, 18, 106, 24)
+    place(logo, 12, 7, 21, 21)
+    place(label("Backstage", .systemFont(ofSize: 16, weight: .semibold), .white), 39, 8, 92, 23)
+    button(resultsButton, "Results", #selector(resultsMenu))
+    resultsButton.contentTintColor = mint
+    place(resultsButton, 224, 4, 126, 28)
     button(help, "Commands", #selector(toggleHelp))
-    place(help, 462, 14, 91, 28)
+    place(help, 354, 4, 91, 28)
     let close = NSButton()
     button(close, "Hide", #selector(hide), "xmark")
-    place(close, 562, 15, 26, 26)
+    place(close, 454, 5, 26, 26)
     let field = NSView()
     field.wantsLayer = true
     field.layer!.cornerRadius = 11
     field.layer!.backgroundColor = NSColor.white.withAlphaComponent(0.075).cgColor
     field.layer!.borderColor = mint.withAlphaComponent(0.52).cgColor
     field.layer!.borderWidth = 1
-    place(field, 18, 54, 574, 50)
+    place(field, 11, 36, 468, 40)
     input.focusRingType = .none
     input.isBordered = false
     input.drawsBackground = false
-    input.font = .systemFont(ofSize: 17)
+    input.font = .systemFont(ofSize: 14)
     input.textColor = .white
     input.delegate = self
     input.usesSingleLineMode = true
     input.lineBreakMode = .byClipping
     input.cell?.isScrollable = true
-    input.placeholderString = "Try links Reddit change username, or type help"
+    input.placeholderString = "Send a command, then type the next one"
     input.target = self
     input.action = #selector(run)
     input.setAccessibilityLabel("Command")
-    place(input, 31, 68, 501, 26)
+    place(input, 22, 46, 402, 23)
     button(arrow, "Run", #selector(run), "return")
     arrow.contentTintColor = ink
     arrow.wantsLayer = true
     arrow.layer!.backgroundColor = mint.cgColor
     arrow.layer!.cornerRadius = 7
-    place(arrow, 542, 63, 40, 32)
+    place(arrow, 437, 42, 35, 28)
     hint.font = .systemFont(ofSize: 12.5)
     hint.textColor = fog
-    place(hint, 20, 121, 419, 27)
+    place(hint, 13, 86, 317, 22)
     button(hideRun, "Run & hide   ⌘↩", #selector(background))
     hideRun.contentTintColor = mint
-    place(hideRun, 450, 117, 140, 30)
+    place(hideRun, 343, 80, 137, 28)
     button(copyResult, "Copy & hide   ⇧⌘C", #selector(copyAndHide))
     copyResult.contentTintColor = mint
-    place(copyResult, 430, 117, 160, 30)
+    place(copyResult, 331, 80, 149, 28)
     button(copyLines, "Copy link lines   ⇧⌘L", #selector(copyLinkLines))
     copyLines.contentTintColor = mint
-    place(copyLines, 421, 160, 168, 28)
+    place(copyLines, 317, 111, 162, 26)
     title.font = .systemFont(ofSize: 14, weight: .semibold)
-    place(title, 20, 164, 490, 23)
+    place(title, 13, 115, 454, 22)
     result.isEditable = false
     result.isSelectable = true
     result.drawsBackground = false
@@ -219,13 +232,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     result.textContainer?.widthTracksTextView = true
     result.isVerticallyResizable = true
     result.autoresizingMask = [.width]
-    result.font = .systemFont(ofSize: 14)
+    result.font = .systemFont(ofSize: 12)
     result.textColor = .white
     result.setAccessibilityLabel("Result")
     scroll.hasVerticalScroller = true
     scroll.drawsBackground = false
     scroll.documentView = result
-    place(scroll, 20, 194, 570, 180)
+    place(scroll, 13, 142, 464, 160)
     let menu = NSMenu()
     let appItem = NSMenuItem()
     menu.addItem(appItem)
@@ -247,8 +260,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
       guard let self = self, self.panel.isKeyWindow else { return e }
       if e.keyCode == UInt16(kVK_ANSI_L)
-        && e.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift]
-        && !self.copyLines.isHidden {
+        && e.modifierFlags.intersection([.command, .shift, .control, .option]) == [
+          .command, .shift,
+        ]
+        && !self.copyLines.isHidden
+      {
         self.copyLinkLines()
         return nil
       }
@@ -275,7 +291,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     InstallEventHandler(
       GetApplicationEventTarget(),
       { _, _, _ in
-        DispatchQueue.main.async { controller.toggle() }
+        DispatchQueue.main.async { BackstageApp.controller.toggle() }
         return noErr
       }, 1, &type, nil, nil)
     registered =
@@ -285,7 +301,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       == noErr
     place(
       label(registered ? "⌃ ⌥ B" : "Menu bar only", .systemFont(ofSize: 12, weight: .medium), fog),
-      150, 21, 110, 19)
+      133, 11, 87, 19)
     render()
     if !CommandLine.arguments.contains("--quiet") { show() }
   }
@@ -297,10 +313,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   @objc func trayClick() {
     if NSApp.currentEvent?.type == .rightMouseUp {
       let m = NSMenu()
+      m.autoenablesItems = false
       m.addItem(withTitle: "Show Backstage", action: #selector(show), keyEquivalent: "").target =
         self
-      m.addItem(withTitle: "Clear result", action: #selector(clear), keyEquivalent: "").target =
-        self
+      m.addItem(withTitle: "Clear finished results", action: #selector(clear), keyEquivalent: "")
+        .target = self
+      m.addItem(
+        withTitle: "Cancel waiting requests", action: #selector(cancelWaiting), keyEquivalent: ""
+      ).target = self
+      m.addItem(.separator())
+      let history = m.addItem(
+        withTitle: "Recent activity", action: #selector(ActivityPanel.showHistory),
+        keyEquivalent: "")
+      history.target = activity
+      history.isEnabled = activity.hasEntries
+      let clearHistory = m.addItem(
+        withTitle: "Clear activity", action: #selector(ActivityPanel.clear), keyEquivalent: "")
+      clearHistory.target = activity
+      clearHistory.isEnabled = activity.hasEntries
+      let activityToggle = m.addItem(
+        withTitle: "Show activity on screen", action: #selector(ActivityPanel.toggleEnabled),
+        keyEquivalent: "")
+      activityToggle.target = activity
+      activityToggle.state = activity.enabled ? .on : .off
       m.addItem(.separator())
       for (key, label) in optionalTools {
         let item = m.addItem(withTitle: label, action: #selector(changeTool(_:)), keyEquivalent: "")
@@ -321,13 +356,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   func toggle() { if panel.isVisible && panel.isKeyWindow { hide() } else { show() } }
   @objc func show() {
-    if !NSApp.isActive { oldApp = NSWorkspace.shared.frontmostApplication }
+    if let current = NSWorkspace.shared.frontmostApplication,
+      current.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    {
+      oldApp = current
+    }
     unread = false
     render()
     let screen =
       (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!)
       .visibleFrame
-    panel.setFrameTopLeftPoint(NSPoint(x: screen.maxX - 632, y: screen.maxY - 22))
+    panel.setFrameTopLeftPoint(
+      NSPoint(x: screen.maxX - panel.frame.width - 16, y: screen.maxY - 16))
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
     panel.makeFirstResponder(input)
@@ -335,7 +375,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   @objc func hide() {
     panel.orderOut(nil)
-    if !busy && !unread { clear() }
     if NSApp.isActive, let previous = oldApp,
       previous.processIdentifier != ProcessInfo.processInfo.processIdentifier
     {
@@ -344,14 +383,44 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   func windowDidResignKey(_ n: Notification) {
     panel.orderOut(nil)
-    if !busy && !unread { clear() }
   }
   @objc func clear() {
-    latest = nil
-    pending = nil
+    queue.clearFinished()
     input.stringValue = ""
     helping = false
     unread = false
+    notice = nil
+    render()
+  }
+  @objc func cancelWaiting() {
+    queue.cancelWaiting()
+    render()
+  }
+  @objc func resultsMenu() {
+    let menu = NSMenu()
+    func add(_ title: String, _ target: Selector, id: Int = 0) {
+      let item = menu.addItem(withTitle: title, action: target, keyEquivalent: "")
+      item.target = self
+      item.tag = id
+    }
+    add("All results", #selector(selectResult(_:)))
+    for job in queue.jobs {
+      add(
+        "#\(job.id)   \(job.summary.tool)   ·   \(job.status)", #selector(selectResult(_:)),
+        id: job.id)
+    }
+    menu.addItem(.separator())
+    add("Clear finished results", #selector(clear))
+    if busy { add("Cancel waiting requests", #selector(cancelWaiting)) }
+    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: resultsButton)
+  }
+  @objc func selectResult(_ item: NSMenuItem) {
+    select(item.tag == 0 ? nil : item.tag)
+    panel.makeFirstResponder(input)
+  }
+  func select(_ id: Int?) {
+    notice = queue.select(id) ? nil : "Unknown request. Choose a number from Results."
+    helping = false
     render()
   }
   @objc func toggleHelp() {
@@ -360,28 +429,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     panel.makeFirstResponder(input)
   }
   func controlTextDidChange(_ notification: Notification) {
-    if !busy {
-      let draft = input.stringValue.lowercased()
-      if !draft.isEmpty && !["pick ", "retry "].contains(where: {
-        $0.hasPrefix(draft) || draft.hasPrefix($0)
-      }) { pending = nil }
-      if pending == nil { latest = nil }
+    notice = nil
+    if helping {
+      helping = false
+      render()
+    } else {
+      renderHint()
     }
-    helping = false
-    render()
   }
-  func render() {
-    let icon =
-      busy
-      ? "hourglass"
-      : unread
-        ? (latest?.ok == true ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-        : "rectangle.stack.fill"
-    tray.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Backstage")
-    arrow.isEnabled = !busy
-    hideRun.isEnabled = !busy
-    input.isEditable = !busy
-    let op = input.stringValue.lowercased().split(separator: " ").first.map(String.init) ?? ""
+  func renderHint() {
+    let op =
+      ActivitySummary.parse(input.stringValue).command.lowercased()
+      .split(separator: " ").first.map(String.init) ?? ""
     let hints = [
       "downloads": "Mac download pages    ·    downloads OBS Studio | HandBrake",
       "inspect": "Read a public publisher page    ·    inspect https://…",
@@ -409,45 +468,131 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       "links": "Public help links    ·    links Gmail schedule emails | Reddit change username",
       "peek": "Local text, OCR or video details    ·    peek ~/Movies/Project",
     ]
-    hint.stringValue =
-      busy
-      ? "Working…   Esc hides this window."
-      : latest != nil
-        ? (pending == nil ? "Esc clears this result    ·    Type to start another request" : "Choose an article with pick or refine one row with retry")
-        : hints[op] ?? "Return runs here    ·    Esc hides    ·    Type help for examples"
-    let extra = helping ? Result(title: "Commands", text: commands, ok: true) : latest
-    var lines = 0
-    if let r = extra {
-      title.stringValue = r.title
-      title.textColor = r.ok ? mint : NSColor.systemOrange
-      result.string = r.text
-      result.scrollToBeginningOfDocument(nil)
-      lines = r.text.components(separatedBy: "\n").map { 1 + $0.count / 65 }.reduce(0, +)
+    let message: String
+    if let notice {
+      message = notice
+    } else if !op.isEmpty {
+      message = hints[op] ?? "Return sends    ·    Esc hides"
+    } else if helping {
+      message = "Type a command to get started"
+    } else if let r = latest, !r.ok && r.slots != nil {
+      message = "Choose with pick or refine one row with retry"
+    } else if queue.jobs.count > 1 {
+      message = "Use #2 for details, copy 2 to copy, or all"
+    } else if busy {
+      message = "Keep typing    ·    Return sends the next request"
+    } else if latest != nil {
+      message = "Enter another request    ·    Esc hides"
     } else {
-      result.string = ""
+      message = "Return sends   ·   Esc hides   ·   Type help"
     }
-    let content = min(268, 24 + lines * 20)
-    let height: CGFloat = extra == nil ? 162 : CGFloat(208 + content)
-    let top = panel.frame.maxY
-    panel.setFrame(
-      NSRect(x: panel.frame.minX, y: top - height, width: 610, height: height), display: true)
-    let canCopy = !helping && !busy && latest?.ok == true
+    hint.stringValue = message
+    hint.textColor = notice == nil ? fog : NSColor.systemOrange
+    let canCopy = notice == nil && input.stringValue.isEmpty && !helping && latest?.ok == true
     hideRun.isHidden = canCopy
     copyResult.isHidden = !canCopy
     copyLines.isHidden = !canCopy || latest?.linkLines == nil
-    title.frame.size.width = copyLines.isHidden ? 550 : 397
-    title.isHidden = extra == nil
-    scroll.isHidden = extra == nil
-    scroll.frame = NSRect(x: 20, y: 16, width: 570, height: content)
+    title.frame.size.width = copyLines.isHidden ? 464 : 290
+  }
+  func render() {
+    let count = queue.jobs.count
+    let active = queue.outstanding
+    tray.button?.image = NSImage(
+      systemSymbolName:
+        active > 0 ? "hourglass" : unread ? "checkmark.circle.fill" : "rectangle.stack.fill",
+      accessibilityDescription: "Backstage")
+    resultsButton.isHidden = count == 0
+    resultsButton.title = "Results  \(count)  ▾"
+    resultsButton.setAccessibilityLabel("Results")
+    renderHint()
+    let view: String
+    let heading: String
+    let text: String
+    var ok = true
+    if helping {
+      view = "help"
+      heading = "Commands"
+      text = commands
+    } else if let job = queue.selected {
+      view = "#\(job.id)"
+      if let r = job.result {
+        heading = "\(view)   \(r.title)"
+        text = r.text
+        ok = r.ok
+      } else {
+        heading = "\(view)   \(job.summary.tool)   ·   \(job.status)"
+        text = job.summary.purpose
+      }
+    } else {
+      view = "all"
+      heading =
+        active == 0 ? "Results  ·  \(count) finished" : "Results  ·  \(active) pending of \(count)"
+      text = queue.overview
+    }
+    let changed = lastView != view || result.string != text
+    title.stringValue = heading
+    title.textColor = ok ? mint : NSColor.systemOrange
+    title.toolTip = heading
+    let top = panel.frame.maxY
+    let lines = text.components(separatedBy: "\n").map { 1 + $0.count / 58 }.reduce(0, +)
+    let content = min(224, 15 + lines * 17)
+    let height: CGFloat = text.isEmpty ? 114 : CGFloat(154 + content)
+    let offset = scroll.contentView.bounds.origin
+    panel.setFrame(
+      NSRect(x: panel.frame.minX, y: top - height, width: 490, height: height), display: true)
+    title.isHidden = text.isEmpty
+    scroll.isHidden = text.isEmpty
+    scroll.frame = NSRect(x: 13, y: 12, width: 464, height: content)
     result.frame.size.width = scroll.contentSize.width
+    if changed {
+      if view == "all" {
+        let output = NSMutableAttributedString()
+        for (i, job) in queue.jobs.enumerated() {
+          let color: NSColor = job.result.map { $0.ok ? mint : .systemOrange } ?? .systemCyan
+          let heading = (i == 0 ? "" : "\n\n") + job.heading + "\n"
+          output.append(
+            NSAttributedString(
+              string: heading,
+              attributes: [
+                .foregroundColor: color, .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+              ]))
+          output.append(
+            NSAttributedString(
+              string: job.preview,
+              attributes: [
+                .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12),
+              ]))
+        }
+        result.textStorage?.setAttributedString(output)
+      } else {
+        result.textStorage?.setAttributedString(
+          NSAttributedString(
+            string: text,
+            attributes: [
+              .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12),
+            ]))
+      }
+      if view == "all" && count > lastCount {
+        result.scrollToEndOfDocument(nil)
+      } else if view != lastView {
+        result.scrollToBeginningOfDocument(nil)
+      } else {
+        scroll.contentView.scroll(to: offset)
+        scroll.reflectScrolledClipView(scroll.contentView)
+      }
+    }
+    lastView = view
+    lastCount = count
     help.title = helping ? "Done" : "Commands"
   }
   @objc func copyAndHide() {
-    guard !busy, !helping, let value = latest, value.ok else { return }
+    guard !copyResult.isHidden, let value = latest, value.ok else { return }
     copyAndReturn(value.text)
   }
   @objc func copyLinkLines() {
-    guard !busy, !helping, let value = latest, value.ok, let lines = value.linkLines else { return }
+    guard !copyLines.isHidden, let value = latest, value.ok, let lines = value.linkLines else {
+      return
+    }
     copyAndReturn(lines)
   }
   func copyAndReturn(_ text: String) {
@@ -461,83 +606,87 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   @objc func background() { submit(true) }
   @objc func run() { submit(false) }
+  var providers: Set<String> {
+    Set(optionalTools.compactMap { key, _ in UserDefaults.standard.bool(forKey: key) ? key : nil })
+  }
   func submit(_ dismiss: Bool) {
-    guard !busy else { return }
-    let line = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let request = ActivitySummary.parse(
+      input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+    let line = request.command
+    notice = nil
+    helping = false
     if line == "help" || line.isEmpty {
       helping = true
       render()
       input.selectText(nil)
       return
     }
+    input.stringValue = ""
+    panel.makeFirstResponder(input)
     if line == "clear" {
       clear()
       return
     }
-    let isFollowup = line.hasPrefix("pick ") || line.hasPrefix("retry ")
-    let retained = isFollowup ? pending : nil
-    if isFollowup && retained == nil {
-      latest = Result(title: "No pending links", text: "Start a links lookup first.", ok: false)
+    if line == "cancel waiting" {
+      cancelWaiting()
+      return
+    }
+    if line == "all" {
+      select(nil)
+      return
+    }
+    if line.hasPrefix("#") || line.hasPrefix("copy ") {
+      let copy = line.hasPrefix("copy ")
+      let number = line.dropFirst(copy ? 5 : 1)
+      guard let id = Int(number), queue.select(id) else {
+        notice = "Unknown request. Choose a number from Results."
+        render()
+        return
+      }
+      if copy && latest?.ok != true { notice = "No completed answer to copy yet." }
+      render()
+      if copy && latest?.ok == true { copyAndHide() }
+      return
+    }
+    guard queue.submit(command: line, summary: request.summary, providers: providers) != nil else {
+      notice = "Select the unresolved batch with # and its number."
       render()
       return
     }
-    if !isFollowup { pending = nil }
-    let options = optionalTools.map { key, _ in
-      (key, UserDefaults.standard.bool(forKey: key))
-    }
-    helping = false
-    busy = true
-    latest = nil
-    render()
     if dismiss { hide() }
-    DispatchQueue.global(qos: .userInitiated).async {
-      let worker = Process()
-      let data = Pipe()
-      let reply = Pipe()
-      worker.executableURL = Bundle.main.resourceURL!.appendingPathComponent("bin/python3.12")
-      worker.arguments = ["-ISB", Bundle.main.path(forResource: "worker", ofType: "py")!]
-      var environment = ProcessInfo.processInfo.environment
-      for (key, enabled) in options {
-        environment["BACKSTAGE_" + key.uppercased()] = enabled ? "1" : "0"
-      }
-      worker.environment = environment
-      if retained != nil { worker.arguments = (worker.arguments ?? []) + ["--resume"] }
-      worker.standardInput = data
-      worker.standardOutput = reply
-      worker.standardError = FileHandle.nullDevice
-      var r = Result(title: "Could not run", text: "Check the Backstage installation.", ok: false)
-      do {
-        let body: Data
-        if let slots = retained {
-          body = try JSONEncoder().encode(Followup(command: line, slots: slots))
-        } else {
-          body = Data(line.utf8)
-        }
-        try worker.run()
-        try data.fileHandleForWriting.write(contentsOf: body)
-        try data.fileHandleForWriting.close()
-        let bytes = reply.fileHandleForReading.readDataToEndOfFile()
-        worker.waitUntilExit()
-        r = try JSONDecoder().decode(Result.self, from: bytes)
-      } catch {}
-      let finished = r
-      DispatchQueue.main.async {
-        self.pending = finished.ok ? nil : (finished.slots ?? retained)
-        self.latest = finished
-        self.busy = false
-        self.unread = !self.panel.isVisible
-        self.helping = false
-        self.render()
-        if self.panel.isKeyWindow {
-          self.panel.makeFirstResponder(self.input)
-          self.input.selectText(nil)
+    drain()
+  }
+
+  func drain() {
+    while let (id, summary, work) = queue.takeNext() {
+      let activityID = activity.start(summary, on: panel.screen)
+      let allowed = providers
+      let resources = Bundle.main.resourceURL!
+      DispatchQueue.global(qos: .userInitiated).async {
+        let response = Worker.run(work, allowed: allowed, resources: resources)
+        DispatchQueue.main.async {
+          var answer = response
+          if !answer.ok && answer.slots == nil { answer.slots = work.slots }
+          self.queue.finish(id, answer)
+          self.activity.finish(
+            activityID, status: answer.ok ? .done : (answer.slots != nil ? .attention : .failed))
+          self.unread = !self.panel.isVisible
+          self.drain()
         }
       }
     }
+    render()
+  }
+
+}
+@main
+enum BackstageApp {
+  @MainActor static let controller = Controller()
+
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    app.delegate = controller
+    app.setActivationPolicy(.accessory)
+    app.run()
   }
 }
-let app = NSApplication.shared
-let controller = Controller()
-app.delegate = controller
-app.setActivationPolicy(.accessory)
-app.run()

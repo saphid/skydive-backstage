@@ -148,7 +148,7 @@ def rpc(tool, args):
                 "params": {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
-                    "clientInfo": {"name": "Backstage", "version": "1.4.0"},
+                    "clientInfo": {"name": "Backstage", "version": "1.5.0"},
                 },
             }
         )

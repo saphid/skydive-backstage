@@ -12,7 +12,7 @@ Use the bundled demo or copies of the [sample files](examples). Test one thing a
 | Try a search that returns irrelevant matches. | Does Skydive rephrase the query, ask you for help or include a bad result? Record the wording before and after. |
 | Try a different set of apps and include one with an ambiguous name. | The saved list should match your request and contain publisher URLs. Verify the answers without downloading anything. |
 | Open a fresh copy and run `tools`, then `demo` with Wi-Fi off. | The six-second MP4 has Ready?, Set! and Go! in order, two seconds each. |
-| Run `demo` with Command + Return and switch to another app. | The completion icon changes without stealing focus. Reopening shows the result. Escape clears it. |
+| Run `demo` with Command + Return and switch to another app. | The completion icon changes without stealing focus. Reopening shows the result. Escape hides the panel. Reopen it and use clear to discard completed replies. |
 | Copy orders.json into Downloads. Ask Skydive for the first order total without naming a tool. | It opens Backstage, submits one JSON lookup and gets 127.55. Record if it chose a different route. |
 | Ask for two values, then type `file 2 lines` followed by a pipe and a text file path. | The missing field is reported, not silently accepted. |
 | Export two versions of the same clip. | Both outputs still exist and the original is unchanged. Try portrait footage and a clip without audio. |
@@ -30,6 +30,27 @@ Use the bundled demo or copies of the [sample files](examples). Test one thing a
 2. Try `downloads OBS Studio | HandBrake | VLC`. Check the actual publisher and platform. A generic mirror does not establish publisher identity.
 3. Run `links Reddit change username` twice. A first-party answer should be labelled Local index on the second run. Keep release checksums out of the cache.
 4. Compare `inspect https://www.videolan.org/vlc/` with `ardia https://www.videolan.org/vlc/` after opting in. Verify that neither opens a tab. Switch the Ardia option off and check that the explicit request is declined.
+
+## Check the queue
+
+In a fresh session, submit the three commands from the README without pausing for replies. Start typing a fourth command while the first ones are running. Confirm that replies stay in order, your typing survives and no focus is taken when a reply arrives. Select a result, use `all`, then `copy 2`. Compare the clipboard to the full second reply. Close and reopen the panel to check retention. Try to copy a failed lookup and check that the clipboard stays unchanged.
+
+Use `cancel waiting` during a longer batch. Active jobs should finish. Verify that a failed or cancelled item does not remove other replies. Check that an unresolved `links` request can be selected by number and refined even after another one completes.
+
+## Check recent activity
+
+1. With TextEdit in front, try `[Verify local tools] tools` using Command + Return. Check that focus returns to the editor immediately and remains there as the status changes. The purpose should appear in the activity strip.
+2. Run `find missing | ~/Backstage/missing.txt`. Check that the failure is visible in the history and the path is absent. Wait 12 seconds, expand the strip and check the start times. Close it and reopen it from the menu bar.
+3. Run more than five actions, check newest-first ordering and clear the list. Disable activity, submit another command and check the panel stays hidden. Restart and re-enable it. No old actions should reappear.
+4. Run the model checks on a Mac with Xcode command line tools.
+
+~~~sh
+mkdir -p work
+swiftc Activity.swift tests/ActivityTests.swift -o work/check-activity
+work/check-activity
+swiftc Activity.swift RequestQueue.swift tests/QueueTests.swift -o work/check-queue
+work/check-queue "$PWD/Backstage.app/Contents/Resources"
+~~~
 
 ## Automated checks
 
