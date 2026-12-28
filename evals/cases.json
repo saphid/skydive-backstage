@@ -57,14 +57,14 @@
         "command": "release saphid/skydive-backstage | .zip",
         "expect": [
           "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.4\\.0/Backstage-Apple-Silicon\\.zip\\)",
-          "fb4a752ade0c82d4b638c43566c70233910b2dc5b8cdaea69ec830dc207ccb81"
+          "93e75725844b6f3acefb1f2879507ea650c5fbc9f161ba7da1dbce7fd93140ad"
         ]
       }
     ],
     "answer": {
       "require": [
         "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.4\\.0/Backstage-Apple-Silicon\\.zip\\)",
-        "(?m)^.*\\bfb4a752ade0c82d4b638c43566c70233910b2dc5b8cdaea69ec830dc207ccb81\\b"
+        "(?m)^.*\\b93e75725844b6f3acefb1f2879507ea650c5fbc9f161ba7da1dbce7fd93140ad\\b"
       ],
       "reject": [],
       "urls": [
