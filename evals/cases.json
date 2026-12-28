@@ -129,7 +129,8 @@
       "urls": [
         "https://support.google.com/youtube/answer/16671528",
         "https://support.reddithelp.com/hc/en-us/articles/38312409545492-Accessibility-Guides-Reduce-Motion-Autoplay"
-      ]
+      ],
+      "bare_lines": true
     },
     "artifact": null,
     "screen_ok": true

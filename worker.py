@@ -9,12 +9,17 @@ import stat
 import subprocess as sp
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discovery as d
 
 HOME = Path.home()
 TOOLBIN = Path(__file__).resolve().parent / "bin"
@@ -31,14 +36,24 @@ class Problem(Exception):
     pass
 
 
+class Challenge(Problem):
+    pass
+
+
 def check(ok, message):
     if not ok:
         raise Problem(message)
 
 
+class Redirect(Problem):
+    def __init__(self, location):
+        super().__init__("Service redirected. No data forwarded.")
+        self.location = location
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
-        raise Problem("Service redirected. No data forwarded.")
+        raise Redirect(args[-1] if args else None)
 
 
 def fetch(req, session=None, *, timeout=15):
@@ -133,7 +148,7 @@ def rpc(tool, args):
                 "params": {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
-                    "clientInfo": {"name": "Backstage", "version": "1.3.0"},
+                    "clientInfo": {"name": "Backstage", "version": "1.4.0"},
                 },
             }
         )
@@ -206,6 +221,20 @@ STOP_WORDS = set(
 
 def words(text):
     tokens = set(re.findall(r"[^\W_]+", text.casefold())) - STOP_WORDS
+    tokens = {
+        {
+            "merging": "merge",
+            "closing": "close",
+            "adding": "add",
+            "checking": "check",
+            "creating": "create",
+            "deleting": "delete",
+            "opening": "open",
+            "reverting": "revert",
+            "videos": "video",
+        }.get(t, t)
+        for t in tokens
+    }
     return {
         t[:-1]
         if len(t) >= 5 and t.endswith("s") and not t.endswith(("ss", "os"))
@@ -284,7 +313,10 @@ def web_fetch(base, params):
         base + "?" + urllib.parse.urlencode(params),
         headers={"User-Agent": "Backstage-Mac"},
     )
-    return fetch(req, timeout=5)
+    body = fetch(req, timeout=4)
+    if d.challenged(body):
+        raise Challenge("Publisher verification required.")
+    return body
 
 
 def bing(q):
@@ -302,6 +334,49 @@ def bing(q):
         )
         for x in feed.findall("./channel/item")[:20]
     ]
+
+
+def index_publisher(key, focus):
+    site = HELP_SITES[key]
+    root = "https://" + site
+    todo = [root + "/"]
+    related = set()
+    done = set()
+    count = set()
+    start = time.monotonic()
+    failed = False
+    while todo and len(done) < 12 and time.monotonic() - start < 20:
+        url = todo.pop(0)
+        if url in done:
+            continue
+        done.add(url)
+        parser = SearchLinks("google")
+        try:
+            parser.feed(web_fetch(url, {"hl": "en"}))
+        except (OSError, Problem, ValueError):
+            failed = True
+            break
+        articles = trusted_rows(key, parser.rows)
+        d.remember(HOME, key, articles)
+        count.update(a[1] for a in articles)
+        for label, link, _ in parser.rows:
+            path = link.split("?")[0]
+            if (
+                re.fullmatch(re.escape(root) + r"/topic/[0-9]+", path)
+                and path not in done
+                and path not in todo
+            ):
+                if focus and (url in related or words(label) & words(focus)):
+                    related.add(path)
+                    todo.insert(0, path)
+                else:
+                    todo.append(path)
+    return output(
+        "Public catalogue  ·  " + key,
+        f"{len(count)} article links seen across {len(done)} pages. Local entries expire after seven days."
+        + (" Publisher unavailable." if failed else ""),
+        bool(count),
+    )
 
 
 def google_directory(site, topic):
@@ -366,7 +441,11 @@ def article_url(url, site):
     # Rebuild from a known host and a plain article path. Drop language,
     # tracking and redirect parameters. Never accept community threads.
     host, _, product = site.partition("/")
-    if not isinstance(url, str) or not url.startswith("https://" + host + "/"):
+    if (
+        not isinstance(url, str)
+        or not url.startswith("https://" + host + "/")
+        or not url.isprintable()
+    ):
         return None
     path = urllib.parse.urlsplit(url).path
     if (
@@ -379,6 +458,10 @@ def article_url(url, site):
         return None
     if host == "support.reddithelp.com" and not re.fullmatch(
         r"/hc/en-us/articles/[0-9]+(?:-[\w-]+)?", path
+    ):
+        return None
+    if host == "docs.github.com" and (
+        not path.startswith("/en/") or len(path.split("/")) < 4
     ):
         return None
     if len(path.strip("/")) < 4:
@@ -398,7 +481,9 @@ def rank_results(rows, query, site=None):
             or len(url) > 500
         ):
             continue
-        primary = words(title + " " + urllib.parse.unquote(url))
+        primary = (
+            words(title) if site else words(title + " " + urllib.parse.unquote(url))
+        )
         hits = len(wanted & primary)
         coverage = len(wanted & (primary | words(description)))
         product = wanted - {"download", "mac", "macos", "windows", "linux"}
@@ -409,36 +494,224 @@ def rank_results(rows, query, site=None):
         if wanted and (not hits or coverage * 2 < len(wanted)):
             continue
         score = hits * 3 + coverage
-        if not site and "download" in wanted:
-            domain = urllib.parse.urlsplit(url).hostname or ""
-            if "." in domain and any(
-                len(term) >= 3 and domain.split(".")[-2].startswith(term)
-                for term in product
-            ):
-                score += 5
+        if site:
+            if primary == wanted:
+                score += 1
+            if (primary - wanted) & {
+                "queue",
+                "automatically",
+                "automatic",
+                "viewer",
+                "troubleshoot",
+            }:
+                score -= 2
         if url not in best or score > best[url][0]:
             best[url] = (score, clean(title, 100), url, clean(description, 140))
     return sorted(best.values(), key=lambda row: -row[0])
 
 
+def trusted_rows(key, rows):
+    site = HELP_SITES[key]
+    return [
+        (clean(t, 160), url, "")
+        for t, u, _ in rows
+        if t and (url := article_url(u, site))
+    ]
+
+
+def full_match(rows, topic):
+    return bool(rows and rows[0][0] >= 4 * len(words(topic)))
+
+
 def official(spec):
     key, topic = spec
     site = HELP_SITES[key]
-    providers = [lambda: publisher_rows(key, topic)]
+    statuses = []
+    candidates = []
+    started = time.monotonic()
+    providers = [
+        ("Local index", lambda: d.cached(HOME, key, topic)),
+        (
+            "Publisher" if key in ("github", "reddit") else "DuckDuckGo",
+            lambda: publisher_rows(key, topic),
+        ),
+    ]
+    rewrite = key == "github" and topic.split()[0].lower() in {
+        "merge",
+        "close",
+        "add",
+        "check",
+        "create",
+        "delete",
+        "open",
+        "revert",
+    }
+    if rewrite:
+        first, *tail = topic.split()
+        rewritten = " ".join([first.removesuffix("e") + "ing", "a", *tail])
+        providers.append(("GitHub Docs", lambda: publisher_rows(key, rewritten)))
+    if enabled("firecrawl"):
+        # A cloud fallback needs no extra third-party request before it when
+        # this publisher has no direct article API.
+        pos = len(providers) if key in ("github", "reddit") else 1
+        providers.insert(
+            pos, ("Firecrawl", lambda: d.firecrawl(fetch, f"site:{site} {topic}"))
+        )
     if site.startswith("support.google.com/"):
-        providers.append(lambda: google_directory(site, topic))
-    providers.append(lambda: bing(f"site:{site} {topic}"))
+        providers.append(("Directory", lambda: google_directory(site, topic)))
+    providers.append(("Bing", lambda: bing(f"site:{site} {topic}")))
+    source = None
     best = []
-    for get in providers:
-        try:
-            rows = rank_results(get(), topic, site)
-            if rows and (not best or rows[0][0] > best[0][0]):
-                best = rows
-                if best[0][0] >= 4 * len(words(topic)):
-                    break
-        except (OSError, ValueError, KeyError, TypeError, ET.ParseError, Problem):
+    blocked = set()
+    for name, get in providers:
+        host_group = (
+            "github"
+            if key == "github" and name in ("Publisher", "GitHub Docs")
+            else name
+        )
+        if host_group in blocked:
             continue
-    return best
+        if time.monotonic() - started > 14:
+            statuses.append("time limit")
+            break
+        try:
+            fresh = trusted_rows(key, get())
+            if name in ("Publisher", "GitHub Docs", "Directory"):
+                d.remember(HOME, key, fresh)
+            candidates.extend(fresh)
+            rows = rank_results(candidates, topic, site)
+            statuses.append(name + (" empty" if not fresh else " checked"))
+            if rows and (not best or rows[0][0] > best[0][0]):
+                source = name
+            best = rows
+            if full_match(rows, topic):
+                if (
+                    rewrite
+                    and name in ("Local index", "Publisher")
+                    and rows[0][0] <= 4 * len(words(topic))
+                ):
+                    continue
+                break
+        except (OSError, ValueError, KeyError, TypeError, ET.ParseError, Problem) as e:
+            blocked.add(host_group)
+            statuses.append(
+                name + " " + ("challenge" if isinstance(e, Challenge) else d.reason(e))
+            )
+    return best, source, statuses
+
+
+def enabled(name):
+    return os.environ.get("BACKSTAGE_" + name.upper()) == "1"
+
+
+def help_slot(spec):
+    key, topic = spec
+    rows, source, trace = official(spec)
+    top = rows[0][0] if rows else 0
+    tied = [r for r in rows if r[0] == top]
+    choices = [dict(title=r[1], url=r[2]) for r in rows[:4]]
+    if not full_match(rows, topic):
+        status = "weak match" if rows else "no match"
+        if not rows and any(
+            s.endswith(
+                (
+                    "timed out",
+                    "unavailable",
+                    "limited",
+                    "challenge",
+                    "limit",
+                    "response",
+                )
+            )
+            or "HTTP " in s
+            for s in trace
+        ):
+            status = "incomplete search"
+    elif len(tied) > 1 or (
+        key != "reddit" and len(words(topic)) == 1 and len(words(rows[0][1])) > 1
+    ):
+        status = "choose article"
+    else:
+        status = "ready"
+    return dict(
+        publisher=key,
+        topic=topic,
+        status=status,
+        source=source,
+        trace=trace,
+        choices=choices,
+        selected=choices[0]["url"] if status == "ready" else None,
+    )
+
+
+def render_batch(slots):
+    complete = all(s["selected"] for s in slots)
+    if complete:
+        sources = ", ".join(dict.fromkeys(s["source"] or "selected" for s in slots))
+        return {
+            **output(
+                "Official help  ·  " + sources, "\n".join(s["selected"] for s in slots)
+            ),
+            "slots": slots,
+        }
+    lines = []
+    for i, s in enumerate(slots, 1):
+        label = f"{i}. {s['publisher']} {s['topic']}"
+        if s["selected"]:
+            lines.append(label + "  ✓\n" + s["selected"])
+        else:
+            lines.append(label + "  ·  " + s["status"])
+            for j, item in enumerate(s["choices"], 1):
+                lines.append(f"   pick {i} {j}   {item['title']}\n   {item['url']}")
+            if not s["choices"]:
+                lines.append("   " + " · ".join(s["trace"]))
+            lines.append(f"   retry {i} {s['publisher']} more specific terms")
+    count = sum(bool(s["selected"]) for s in slots)
+    return {
+        **output(
+            f"{count} of {len(slots)} ready  ·  Resolve before copying",
+            "\n".join(lines),
+            False,
+        ),
+        "slots": slots,
+    }
+
+
+def resume(request, slots):
+    # Swift's JSONEncoder omits nil fields when an unfinished batch returns.
+    for slot in slots:
+        slot.setdefault("selected", None)
+        slot.setdefault("source", None)
+    check(
+        slots and not all(s["selected"] for s in slots), "Start a links request first."
+    )
+    m = re.fullmatch(r"(pick|retry) ([1-4]) (.{1,160})", request)
+    check(
+        m and int(m[2]) <= len(slots),
+        "Use pick row choice or retry row publisher topic.",
+    )
+    idx = int(m[2]) - 1
+    target = slots[idx]
+    check(not target["selected"], "This item is already resolved.")
+    if m[1] == "pick":
+        check(
+            m[3] in [str(i + 1) for i in range(len(target["choices"]))],
+            "Choose a listed article.",
+        )
+        chosen = target["choices"][int(m[3]) - 1]["url"]
+        check(
+            article_url(chosen, HELP_SITES[target["publisher"]]) == chosen,
+            "Invalid publisher.",
+        )
+        slots[idx] = dict(target, status="chosen", selected=chosen)
+    else:
+        spec = help_query(m[3])
+        check(
+            spec[0] == target["publisher"],
+            "Keep the same publisher or start a new search.",
+        )
+        slots[idx] = help_slot(spec)
+    return render_batch(slots)
 
 
 def links(parts):
@@ -448,52 +721,159 @@ def links(parts):
     )
     specs = [help_query(p) for p in parts]
     with ThreadPoolExecutor(max_workers=len(specs)) as pool:
-        groups = list(pool.map(official, specs))
-    notes = []
-    complete = True
-    for (key, topic), rows in zip(specs, groups):
-        if (
-            not rows
-            or rows[0][0] < 4 * len(words(topic))
-            or (len(rows) > 1 and rows[0][0] == rows[1][0])
-        ):
-            complete = False
-            notes.append(f"{key}: no unique close match. Try web {key} help {topic}")
-        else:
-            notes.append(rows[0][2])
-    if not complete:
-        return output("Check help links", "\n".join(notes), False)
-    return output(
-        "Official help  ·  " + " + ".join(k for k, _ in specs), "\n".join(notes)
+        return render_batch(list(pool.map(help_slot, specs)))
+
+
+def download(name):
+    try:
+        hit = d.cask(fetch, name)
+        if hit and re.search(r"/[a-zA-Z0-9_-]+$", hit[1]):
+            # Accept a publisher's exact trailing-slash correction only.
+            # No request ever follows the redirect.
+            title, url, home = hit
+            try:
+                fetch(
+                    urllib.request.Request(
+                        url, method="HEAD", headers={"User-Agent": "Backstage-Mac"}
+                    ),
+                    timeout=3,
+                )
+            except Redirect as redirect:
+                if redirect.location == url + "/":
+                    return title, url + "/", home
+                return None
+            except OSError:
+                # Many sites decline HEAD. Retain the original same-site link.
+                pass
+        return hit
+    except (Problem, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def downloads(parts):
+    check(
+        1 <= len(parts) <= 4
+        and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+-]{0,64}", p) for p in parts),
+        "Use downloads app name | another app (up to four).",
     )
+    for p in parts:
+        check_public(p)
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        rows = list(pool.map(download, parts))
+    text = "\n".join(
+        row[1] if row else f"{p} — publisher unverified" for p, row in zip(parts, rows)
+    )
+    return output(
+        "Mac downloads  ·  Homebrew + publisher" if all(rows) else "Check publishers",
+        text,
+        all(rows),
+    )
+
+
+def inspect_page(url, force_ardia=False):
+    sites = HELP_SITES.values()
+    check(
+        d.public_page(url, sites),
+        "Use an approved public publisher URL without query parameters.",
+    )
+    notes = []
+    if force_ardia:
+        check(enabled("ardia"), "Enable Ardia in the Backstage menu first.")
+        check("#" not in url, "Use inspect for section links.")
+    try:
+        text = "" if force_ardia else d.page(fetch, url, sites).text()
+        if len(text) >= 100:
+            return output(
+                "HTTP  ·  " + urllib.parse.urlsplit(url).hostname,
+                url + "\n" + text[:3200],
+            )
+        if not force_ardia:
+            notes.append("HTTP returned too little text")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 429):
+            return output(
+                "Page unavailable",
+                "Publisher declined the request. " + d.reason(e),
+                False,
+            )
+        notes.append(d.reason(e))
+    except (Problem, ValueError, OSError) as e:
+        notes.append("HTTP " + d.reason(e))
+    if enabled("ardia") and "#" not in url:
+        try:
+            text = d.ardia(HOME, url, sites)
+            return output(
+                "Ardia HTTP  ·  " + urllib.parse.urlsplit(url).hostname,
+                url + "\n" + text[:3200],
+            )
+        except (ValueError, OSError, KeyError, TypeError, sp.SubprocessError) as e:
+            notes.append("Ardia " + d.reason(e))
+    return output("Could not read page", " · ".join(notes), False)
 
 
 def web_search(q):
     check_public(q)
+    if q.startswith("https://"):
+        return inspect_page(q)
     tokens = set(re.findall(r"[^\W_]+", q.casefold()))
     if tokens & {"help", "support"} and len(tokens & HELP_SITES.keys()) == 1:
         spec = help_query(q)
-        rows = official(spec)
-        return listings(
-            HELP_SITES[spec[0]], [title + "\n" + url for _, title, url, _ in rows[:4]]
+        rows, source, trace = official(spec)
+        if not rows:
+            return output("No verified article", " · ".join(trace), False)
+        result = listings(
+            HELP_SITES[spec[0]] + " · " + source,
+            [title + "\n" + url for _, title, url, _ in rows[:4]],
         )
-    # RSS sometimes returns a completely unrelated topic for a longer
-    # download query. Retry once using just the product, then rank against
-    # the original request. Prefer a domain starting with the product name.
-    rows = rank_results(bing(q), q)
-    if not rows and "download" in words(q):
-        product = " ".join(
-            t
-            for t in q.split()
-            if t.casefold()
-            not in STOP_WORDS
-            | {"download", "downloads", "mac", "macos", "windows", "linux"}
-        )
-        if product and product != q:
-            rows = rank_results(bing(product), q)
-    return listings(
-        "Bing RSS", [f"{title}\n{desc}\n{url}" for _, title, url, desc in rows[:4]]
+        if not full_match(rows, spec[1]) or (
+            len(rows) > 1 and rows[0][0] == rows[1][0]
+        ):
+            result.update(ok=False, title="Check these candidates")
+        return result
+    is_download = "download" in words(q)
+    product = " ".join(
+        t
+        for t in q.split()
+        if t.lower()
+        not in STOP_WORDS
+        | {"download", "downloads", "mac", "macos", "windows", "linux", "for"}
     )
+    if is_download and product and not tokens & {"windows", "linux", "android", "ios"}:
+        hit = download(product)
+        if hit:
+            name, url, home = hit
+            return output(
+                "Homebrew + publisher  ·  " + name,
+                url + ("\n" + home if url != home else ""),
+            )
+    providers = [("Bing RSS", lambda: bing(q))]
+    if is_download and product and product != q:
+        providers.append(("Bing retry", lambda: bing(product)))
+    if enabled("firecrawl"):
+        providers.append(("Firecrawl", lambda: d.firecrawl(fetch, q)))
+    diagnostics = []
+    retry = True
+    for name, get in providers:
+        if name == "Bing retry" and not retry:
+            continue
+        try:
+            rows = rank_results(get(), q)
+        except (OSError, ValueError, Problem, ET.ParseError, TypeError, KeyError) as e:
+            diagnostics.append(name + " " + d.reason(e))
+            if name == "Bing RSS":
+                retry = False
+            continue
+        if rows:
+            result = listings(
+                name, [f"{title}\n{desc}\n{url}" for _, title, url, desc in rows[:4]]
+            )
+            if is_download:
+                result.update(
+                    ok=False, title="Publisher unverified  ·  Search results only"
+                )
+            return result
+        diagnostics.append(name + " no relevant results")
+    return output("No matches", " · ".join(diagnostics), False)
 
 
 def search(op, q):
@@ -827,18 +1207,34 @@ def peek(raw):
     check(files, "No visible files here.")
     rows = []
     errors = 0
+    exact_lines = []
     for p in files:
         try:
             body = preview_file(p, min(2800, 4800 // len(files)))
+            # Only copy complete, visible lines from a single plain-text source.
+            if (
+                len(files) == 1
+                and p.suffix.lower() in (".txt", ".md")
+                and "… [preview]" not in body
+                and "�" not in body
+            ):
+                exact_lines = [
+                    line
+                    for line in body.splitlines()
+                    if re.search(r"https?://[^\s]+", line)
+                ]
         except (Problem, OSError, sp.SubprocessError, ValueError, KeyError):
             errors += 1
             body = "[No preview available]"
         rows.append(f"{p.name}  ·  {p.stat().st_size:,} bytes\n{body}")
-    return output(
+    result = output(
         f"Local preview  ·  {len(files) - errors} of {len(files)}",
         "\n\n".join(rows),
         errors == 0,
     )
+    if exact_lines and not errors:
+        result["linkLines"] = "\n".join(exact_lines)
+    return result
 
 
 def text_search(term, args):
@@ -1161,7 +1557,11 @@ def github_release(repo, suffix):
         and asset.get("state") == "uploaded"
     ]
     check(matches, "No published asset with that filename ending.")
-    check(len(matches) == 1, "Several files match. Specify a longer filename ending.")
+    if len(matches) > 1:
+        raise Problem(
+            "Several files match. Ask which build to use.\n"
+            + "\n".join(clean(a["name"], 120) for a in matches[:5])
+        )
     asset = matches[0]
     name, tag, digest = asset["name"], data["tag_name"], asset.get("digest") or ""
     check(
@@ -1196,6 +1596,41 @@ def run(request):
             "Use peek ~/Movies/project or peek ~/Movies/report.txt",
         )
         return peek(q)
+    if op == "downloads":
+        return downloads([q, *args])
+    if op in ("inspect", "ardia"):
+        urls = [q, *args]
+        check(
+            1 <= len(urls) <= 4
+            and all(d.public_page(u, HELP_SITES.values()) for u in urls),
+            "Use up to four approved HTTPS publisher pages without query strings.",
+        )
+        if op == "ardia":
+            check(
+                enabled("ardia") and all("#" not in u for u in urls),
+                "Enable Ardia in the menu and use publisher links without fragments.",
+            )
+        with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+            pages = list(pool.map(lambda u: inspect_page(u, op == "ardia"), urls))
+        if len(pages) == 1:
+            return pages[0]
+        return output(
+            "Public pages",
+            "\n\n".join(
+                str(i) + ". " + v["title"] + "\n" + v["text"]
+                for i, v in enumerate(pages, 1)
+            ),
+            all(v["ok"] for v in pages),
+        )
+    if op == "catalog":
+        key, _, focus = q.casefold().partition(" ")
+        check(
+            not args
+            and key in HELP_SITES
+            and HELP_SITES[key].startswith("support.google.com/"),
+            "Use catalog youtube, gmail, chrome, drive or android.",
+        )
+        return index_publisher(key, focus)
     if op == "links":
         return links([q, *args])
     if op == "release":
@@ -1298,7 +1733,12 @@ if __name__ == "__main__":
             not (HOME / "Backstage").is_symlink(), "Use a real Backstage output folder."
         )
         (HOME / "Backstage").mkdir(mode=0o700, exist_ok=True)
-        result = run(sys.stdin.read().strip())
+        data = sys.stdin.read().strip()
+        if sys.argv[1:] == ["--resume"]:
+            item = json.loads(data)
+            result = resume(item["command"], item["slots"])
+        else:
+            result = run(data)
         result["text"] = result["text"].replace(str(HOME) + "/", "~/")
         result["title"] = result["title"].replace(str(HOME) + "/", "~/")
     except Problem as e:

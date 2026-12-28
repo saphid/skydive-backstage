@@ -4,7 +4,7 @@ Skydive can look something up without covering your work with a browser or Finde
 
 [**Download for Apple silicon**](https://github.com/saphid/skydive-backstage/releases/latest) · [Skydive instructions](Skydive.txt) · [Try the tests](TESTING.md)
 
-Download **Backstage-Apple-Silicon.zip** from the latest release, unzip it and move **Backstage.app** to Applications. If you’re upgrading from 1.2, quit the old app first and replace the Backstage section of your Skydive instructions. You can also [build from source](#build-from-source).
+This branch contains the 1.4 preview. The published 1.3 ZIP predates the new search options. To try 1.4, [build from source](#build-from-source), quit the old app and move **Backstage.app** to Applications. Replace the Backstage section of your Skydive instructions with the copy that came with your build.
 
 ## Try it in TextEdit
 
@@ -14,9 +14,9 @@ Download **Backstage-Apple-Silicon.zip** from the latest release, unzip it and m
 
 > Find the official help pages for the YouTube Shorts feed limit and Reddit autoplay. Save both canonical links in the open document, one per line.
 
-To try it yourself, press **Control + Option + B**, type `links YouTube Shorts feed limit | Reddit autoplay` and press Return. Check the domains in the result. Press **Shift + Command + C** to copy the links and return to your document, then paste. Backstage only offers Copy & hide for a successful result. If two articles tie or a topic is missing, inspect the candidates with `web Reddit help autoplay` or check the publisher's site.
+To try it yourself, press **Control + Option + B**, type `links YouTube Shorts feed limit | Reddit autoplay` and press Return. Check the domains in the result. Press **Shift + Command + C** to copy the links and return to your document, then paste. Backstage only offers Copy & hide for a successful result. If articles tie, Backstage shows choices. Type `pick 1 2` to select article 2 for the first topic, or `retry 1 YouTube more specific terms` to refine just that topic. Use the same publisher. Ready links stay in order while the panel is open. The full batch can be copied once every item is resolved. Escape, switching apps or starting a different command discards the pending batch.
 
-For local work, try `peek ~/Movies/Project` on a small project folder. It shows the visible filenames and sizes, text previews, text from images or the first PDF page, and video dimensions and durations. Use `find invoice | ~/Movies/Project` for a literal match across text files.
+For local work, try `peek ~/Movies/Project` on a small project folder. It shows the visible filenames and sizes, text previews, text from images or the first PDF page, and video dimensions and durations. Use `find invoice | ~/Movies/Project` for a literal match across text files. When the preview contains a single complete TXT or Markdown file, **Shift + Command + L** copies the lines containing HTTP or HTTPS links and hides the panel. Check the lines before pasting. OCR and truncated previews do not offer this shortcut.
 
 ![Backstage showing a value looked up in a sample JSON file](assets/panel.png)
 
@@ -41,17 +41,30 @@ Type `tools` to check the installation or `help` for examples. Replace the paths
 | Preview a file or project folder | `peek ~/Movies/Project` |
 | Search the public web | `web Sydney Opera House` · `web Gmail help filters` |
 | Get up to four official help links in order | `links YouTube Shorts feed limit \| Reddit autoplay` |
+| Find official Mac download pages | `downloads OBS Studio \| HandBrake \| VLC` |
+| Read approved public pages in the panel | `inspect https://www.videolan.org/vlc/` |
+| Collect public help titles on this Mac | `catalog youtube settings` |
+| Read directly with the optional Ardia CLI | `ardia https://www.videolan.org/vlc/` |
 | Get a Markdown link and SHA-256 from the latest public GitHub release | `release owner/repo \| .zip` |
 
-The help search recognises YouTube, Gmail, Chrome, Android, Drive, Reddit, Apple, Microsoft, GitHub and Firefox. Give each topic one publisher. Search results vary by provider and availability. The app checks the publisher domain, ranks article titles and paths and strips tracking parameters. It does not fetch the articles or guarantee their contents. A public release lookup needs a unique filename suffix and a SHA-256 published by GitHub. Verify downloads independently.
+The help search recognises YouTube, Gmail, Chrome, Android, Drive, Reddit, Apple, Microsoft, GitHub and Firefox. Give each topic one publisher. Search results vary by provider and availability. The app checks the publisher domain, ranks article titles and strips tracking parameters. It does not fetch the articles or guarantee their contents. A public release lookup needs a unique filename suffix and a SHA-256 published by GitHub. Verify downloads independently.
 
 Try [orders.json](examples/orders.json) or the [original sample clip](examples/Start.mp4). The number before a field list, file list or bubble list is an independent check. If you request two fields and supply only one, the app stops. It can't tell if you omitted a field from both the count and the list.
+
+## Search options in 1.4
+
+Right-click the Backstage menu bar icon to switch on **Firecrawl Cloud** or **Ardia HTTP** separately. Both start off. Neither is required for local commands. The panel runs one command at a time and batches up to four lookups.
+
+- **Local catalogue.** Help queries check an on-device SQLite index first. First-party directories, Reddit and GitHub Docs can populate it. To refresh a portion of a Google help directory, run `catalog` followed by youtube, gmail, chrome, android or drive and an optional topic. It follows at most twelve directory pages and stops on a provider error. Coverage depends on the publisher. The index stores up to 5,000 titles, canonical URLs, publishers and timestamps. Entries older than seven days are excluded. Quit Backstage and remove `~/Library/Caches/Backstage/public.sqlite` to clear it.
+- **Mac software.** Backstage gets cask metadata from Homebrew and checks download links on supported publisher sites. It does not install Homebrew or download installers. Unverified matches need manual review. Check product and architecture before downloading.
+- **Firecrawl.** When enabled, the app can send public terms to the [keyless cloud search API](https://docs.firecrawl.dev/rate-limits) after a local miss. For publishers without a direct search API it may be the first remote provider. This uses the shared IP quota. It sends neither API keys nor scraped content. Backstage does not store Firecrawl responses in the catalogue.
+- **Reading pages.** `inspect` extracts text from up to four approved HTTPS links, separated by pipes. The built-in reader refuses redirects and query strings. A fragment can select a section. With [Ardia](https://github.com/ardia-browser/plugins) installed at `~/.local/bin/ardia`, enabling its option allows HTTP-only retries on unreadable pages. Use `ardia URL` to request it directly. It runs with temporary home and data directories, without a browser profile or tabs. Ardia may make additional requests to read a site. Redirected results are discarded. See [the publisher list](discovery.py) and [supported help sites](worker.py) for coverage.
 
 ## Privacy and limitations
 
 - Local tools work offline. Backstage has no analytics, command history or shell prompt. Outputs are new files in `~/Backstage`. Originals stay in place. Exports may retain source metadata. Check it before sharing.
 - Backstage can read visible files under Backstage, Documents, Desktop, Downloads and Movies in your home directory. macOS may ask for folder access. Use copies and a test folder when trying it out. Skydive can see what appears on screen.
-- Use public terms only. General `web` queries go to Bing RSS. A poor download search can retry with just the product name. `links` and recognised `web` help queries use Reddit Help or GitHub Docs directly for those publishers and DuckDuckGo Lite with a publisher restriction for others. Google products can also check the official help directory and up to two linked topics. A miss can fall back to Bing. `release` sends the repository name to api.github.com. These lookups use no Executor credentials. Treat results as untrusted text.
+- Use public terms only. General `web` queries use Bing RSS. Download queries may also use Homebrew and publisher websites. A poor download search can retry with just the product name. `links` and recognised `web` help queries use Reddit Help or GitHub Docs directly for those publishers and DuckDuckGo Lite with a publisher restriction for others. Google products can also check the official help directory and up to two linked topics. A miss can fall back to Bing or the optional providers described above. `release` sends the repository name to api.github.com. These lookups use no Executor credentials. Treat results as untrusted text.
 - `peek` works offline on one file or up to six visible files directly inside a project folder. It skips nested folders and symbolic links in listings. Large text is truncated. Inspect the original before relying on a preview. Copy & hide writes to the system clipboard only when requested.
 - The optional Executor commands below send queries to a server you configure. No server address, account or access token is supplied.
 - Video support depends on the codec and Mac hardware. Use MP4, MOV or M4V for bubbles, with up to 12 non-overlapping captions of 72 characters each. OCR is a preview. Verify important numbers. Search covers up to 200 common text files, 8 MB per file and 64 MB total.

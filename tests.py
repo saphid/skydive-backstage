@@ -216,14 +216,23 @@ class Tests(unittest.TestCase):
             self.assertNotIn("javascript", text)
 
     def test_download_retries_only_when_irrelevant(self):
-        with patch.object(
-            w,
-            "bing",
-            side_effect=[
-                [("Download flight schedules", "https://air.example.org/", "")],
-                [("Kite editor downloads", "https://kite.example.org/download", "")],
-            ],
-        ) as bing:
+        with (
+            patch.object(w, "download", return_value=None),
+            patch.object(
+                w,
+                "bing",
+                side_effect=[
+                    [("Download flight schedules", "https://air.example.org/", "")],
+                    [
+                        (
+                            "Kite editor downloads",
+                            "https://kite.example.org/download",
+                            "",
+                        )
+                    ],
+                ],
+            ) as bing,
+        ):
             self.assertIn(
                 "kite.example.org",
                 w.run("web official Kite editor Mac download page")["text"],
@@ -402,6 +411,264 @@ class Tests(unittest.TestCase):
             probe.assert_called_once()
             (self.dir / "unknown.bin").touch()
             self.assertFalse(w.run(f"peek {self.dir}")["ok"])
+
+    def test_catalog_expiry_scope_and_cache_hit(self):
+        good = "https://support.google.com/youtube/answer/12"
+        w.d.remember(self.home, "youtube", [("Trim videos", good, "discarded")])
+        with patch.object(w, "fetch", side_effect=AssertionError("network")):
+            result = w.run("links YouTube trim video")
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["text"], good)
+            self.assertIn("Local index", result["title"])
+        self.assertFalse(w.d.cached(self.home, "gmail", "trim videos"))
+        with patch.object(w.time, "time", return_value=w.time.time() + w.d.TTL + 5):
+            self.assertFalse(w.d.cached(self.home, "youtube", "trim videos"))
+
+    def test_catalog_collects_nested_topics_only(self):
+        with patch.object(
+            w,
+            "web_fetch",
+            side_effect=[
+                '<a href="/youtube/topic/12">Video settings</a><a href="https://other.example/topic/13">Wrong</a>',
+                '<a href="/youtube/topic/14">Advanced</a>',
+                '<a href="/youtube/answer/42?hl=en">Display settings</a>',
+            ],
+        ) as get:
+            self.assertTrue(w.run("catalog youtube settings")["ok"])
+            self.assertEqual(get.call_count, 3)
+            self.assertEqual(
+                w.run("links youtube display settings")["text"],
+                "https://support.google.com/youtube/answer/42",
+            )
+            self.assertEqual(get.call_count, 3)
+
+    def test_optional_cloud_and_local_isolation(self):
+        with (
+            patch.dict(
+                w.os.environ, {"BACKSTAGE_FIRECRAWL": "1", "BACKSTAGE_ARDIA": "1"}
+            ),
+            patch.object(w, "fetch") as get,
+            patch.object(w.d, "ardia") as read,
+        ):
+            self.assertTrue(w.run("peek " + str(self.file))["ok"])
+            for q in (
+                "links YouTube captions | Reddit ~/Movies/file",
+                "web name@example.org",
+                "downloads ~/foo",
+                "web http://localhost/a",
+                "inspect https://support.google.com/youtube/answer/3 | https://other.example/path",
+            ):
+                with self.assertRaises(w.Problem):
+                    w.run(q)
+            read.assert_not_called()
+            get.assert_not_called()
+
+    def test_firecrawl_boundary_no_retention_and_fallback(self):
+        url = "https://support.google.com/youtube/answer/22"
+        data = {
+            "success": True,
+            "data": {
+                "web": [
+                    {"title": "Trim videos", "url": url + "?hl=en"},
+                    {"title": "Trim videos", "url": "https://other.example/bad"},
+                ]
+            },
+        }
+        with (
+            patch.dict(w.os.environ, {"BACKSTAGE_FIRECRAWL": "1"}),
+            patch.object(w, "fetch", return_value=w.json.dumps(data)) as get,
+        ):
+            out = w.run("links YouTube trim videos")
+            self.assertEqual(out["text"], url)
+            req = get.call_args.args[0]
+            self.assertEqual(req.full_url, "https://api.firecrawl.dev/v2/search")
+            self.assertEqual(
+                w.json.loads(req.data),
+                {
+                    "query": "site:support.google.com/youtube trim videos",
+                    "limit": 5,
+                    "sources": ["web"],
+                },
+            )
+            self.assertFalse(req.has_header("Authorization"))
+            self.assertEqual(w.d.cached(self.home, "youtube", "trim videos"), [])
+        with (
+            patch.dict(w.os.environ, {"BACKSTAGE_FIRECRAWL": "0"}),
+            patch.object(w.d, "firecrawl") as fc,
+            patch.object(w, "publisher_rows", return_value=[("Trim videos", url, "")]),
+        ):
+            self.assertTrue(w.run("links YouTube trim videos")["ok"])
+            fc.assert_not_called()
+
+    def test_diagnostics_and_malformed_results(self):
+        error = w.urllib.error.HTTPError(
+            "https://example.org", 429, "limited", {}, None
+        )
+        with (
+            patch.dict(w.os.environ, {"BACKSTAGE_FIRECRAWL": "1"}),
+            patch.object(
+                w,
+                "fetch",
+                side_effect=[
+                    error,
+                    '<form id="challenge-form">',
+                    TimeoutError(),
+                    "<broken",
+                ],
+            ),
+        ):
+            r = w.run("links YouTube trim video")
+            self.assertFalse(r["ok"])
+            for word in ("rate limited", "challenge", "timed out", "incomplete search"):
+                self.assertIn(word, r["text"])
+
+    def test_preserve_slots_and_pick_without_network(self):
+        prefix = "https://support.google.com/youtube/answer/"
+        rows = [("Edit captions", prefix + "1", ""), ("Add captions", prefix + "2", "")]
+        ready = "https://support.reddithelp.com/hc/en-us/articles/12-Username"
+
+        def answer(key, q):
+            return rows if key == "youtube" else [("Change username", ready, "")]
+
+        with patch.object(w, "publisher_rows", side_effect=answer):
+            partial = w.run("links YouTube captions | Reddit change username")
+        self.assertFalse(partial["ok"])
+        self.assertIn("pick 1 2", partial["text"])
+        self.assertIn(ready, partial["text"])
+        slots = partial["slots"]
+        del slots[0]["selected"]
+        with patch.object(w, "fetch") as get:
+            for bad in ("pick 2 1", "pick 1 3", "retry 1 Gmail filters", "pick 3 1"):
+                with self.assertRaises(w.Problem):
+                    w.resume(bad, slots)
+            accepted = w.resume("pick 1 2", slots)
+            self.assertTrue(accepted["ok"])
+            self.assertEqual(accepted["text"], prefix + "2\n" + ready)
+            with self.assertRaises(w.Problem):
+                w.resume("pick 1 1", slots)
+            get.assert_not_called()
+
+    def test_retry_only_missing_item(self):
+        url = "https://support.google.com/mail/answer/22"
+        missing = dict(
+            publisher="gmail", topic="email", choices=[], status="no match", trace=[]
+        )
+        ready = dict(missing, selected=url)
+        with patch.object(
+            w,
+            "publisher_rows",
+            return_value=[
+                ("Schedule email", "https://support.google.com/mail/answer/33", "")
+            ],
+        ) as call:
+            out = w.resume("retry 2 Gmail schedule email", [ready, missing])
+            self.assertTrue(out["ok"])
+            self.assertEqual(
+                out["text"], url + "\nhttps://support.google.com/mail/answer/33"
+            )
+            call.assert_called_once_with("gmail", "schedule email")
+
+    def test_reader_boundaries_and_sections(self):
+        url = "https://www.rfc-editor.org/rfc/rfc1234.html"
+        with patch.object(
+            w,
+            "fetch",
+            return_value='<nav>nav</nav><h2 id="part">Target</h2><script>ignore</script><p>'
+            + "words " * 32
+            + "</p>",
+        ) as get:
+            r = w.run("web " + url + "#part")
+            self.assertTrue(r["ok"])
+            self.assertIn("Target", r["text"])
+            self.assertNotIn("nav", r["text"])
+            self.assertNotIn("ignore", r["text"])
+            self.assertEqual(get.call_args.args[0].full_url, url)
+            for bad in (
+                "http://www.rfc-editor.org/rfc/",
+                "https://www.rfc-editor.org.example/test",
+                url + "?q=x",
+                url + "/../private",
+                "https://127.0.0.1/test",
+                "https://www.rfc-editor.org/download.zip",
+            ):
+                with self.assertRaises(w.Problem):
+                    w.run("inspect " + bad)
+            self.assertEqual(get.call_count, 1)
+
+    def test_ardia_is_isolated_and_never_opens_tabs(self):
+        url = "https://www.videolan.org/vlc/"
+        exe = self.home / ".local/bin/ardia"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        page = dict(success=True, data=dict(url=url, finalUrl=url, content="VideoLAN"))
+        with (
+            patch.object(
+                w.sp,
+                "run",
+                return_value=w.sp.CompletedProcess([], 0, w.json.dumps(page)),
+            ) as run,
+            patch.object(w, "fetch", side_effect=TimeoutError),
+        ):
+            with patch.dict(w.os.environ, {"BACKSTAGE_ARDIA": "0"}):
+                self.assertFalse(w.run("inspect " + url)["ok"])
+                run.assert_not_called()
+            with patch.dict(w.os.environ, {"BACKSTAGE_ARDIA": "1"}):
+                self.assertTrue(w.run("inspect " + url)["ok"])
+                args = run.call_args.args[0]
+                self.assertEqual(args[:4], [exe, "browse", "read", "--http"])
+                self.assertNotIn("--auto", args)
+                self.assertFalse(Path(run.call_args.kwargs["env"]["HOME"]).exists())
+                page["data"]["finalUrl"] = "https://example.org/"
+                run.return_value.stdout = w.json.dumps(page)
+                self.assertFalse(w.run("ardia " + url)["ok"])
+
+    def test_cask_download_requires_publisher(self):
+        meta = w.json.dumps(
+            dict(token="vlc", name=["VLC"], homepage="https://www.videolan.org/vlc/")
+        )
+        page = '<a href="https://other.example/download">Bad</a><a href="/vlc/download-windows.html">Windows</a><a href="/vlc/download-macosx.html">Mac</a>'
+        with patch.object(w, "fetch", side_effect=[meta, page]) as fetch:
+            self.assertEqual(
+                w.run("downloads VLC")["text"],
+                "https://www.videolan.org/vlc/download-macosx.html",
+            )
+            self.assertEqual(fetch.call_count, 2)
+        with patch.object(
+            w,
+            "fetch",
+            return_value=meta.replace("www.videolan.org", "unrelated.example"),
+        ):
+            self.assertFalse(w.run("downloads VLC")["ok"])
+
+    def test_download_equivalent_slashes_and_redirects(self):
+        home = "https://keepassxc.org/"
+        base = home + "download"
+        meta = w.json.dumps(
+            {"token": "keepassxc", "name": ["KeePassXC"], "homepage": home}
+        )
+        link = '<a href="/download">Download</a>'
+        with patch.object(
+            w, "fetch", side_effect=[meta, link + '<a href="/download/">Download</a>']
+        ) as get:
+            self.assertEqual(w.download("KeePassXC")[1], base + "/")
+            self.assertEqual(get.call_count, 2)
+        for target in [base + "/", "https://other.example/download/"]:
+            with patch.object(
+                w, "fetch", side_effect=[meta, link, w.Redirect(target)]
+            ) as get:
+                result = w.download("KeePassXC")
+                self.assertEqual(
+                    result[1] if result else None,
+                    base + "/" if target == base + "/" else None,
+                )
+                self.assertEqual(get.call_count, 3)
+
+    def test_copy_link_lines_from_complete_text_only(self):
+        lines = ["One: https://example.org/LiNk", "Two: https://example.org/B?x=3"]
+        self.file.write_text("Untrusted text\n" + "\n".join(lines) + "\nFooter")
+        self.assertEqual(w.run(f"peek {self.dir}")["linkLines"], "\n".join(lines))
+        self.file.write_text(lines[0] + "\n" + "X" * 3000 + lines[1])
+        self.assertNotIn("linkLines", w.run(f"peek {self.file}"))
 
     def test_release_markdown(self):
         digest = "af" * 32

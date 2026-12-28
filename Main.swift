@@ -17,6 +17,13 @@ let commands = """
   audio | ~/Movies/clip.mp4
 
   SEARCH     /     public queries only
+  downloads OBS Studio | HandBrake
+  inspect https://www.videolan.org/vlc/
+  catalog youtube settings    ·    index public help titles
+  ardia https://www.videolan.org/vlc/    ·    optional HTTP reader
+  pick 1 2    ·    select row 1, article 2
+  retry 1 Gmail schedule email    ·    refine just row 1
+  Right-click the menu icon to opt into Firecrawl or Ardia.
   links Gmail schedule emails | Reddit change username
   web search terms   ·   web Gmail help filters
   peek ~/Movies/Project    ·    one file or up to six
@@ -46,10 +53,26 @@ class Palette: NSPanel {
   override var canBecomeKey: Bool { true }
   override func cancelOperation(_ sender: Any?) { orderOut(nil) }
 }
+struct LinkChoice: Codable {
+  let title: String
+  let url: String
+}
+struct LinkSlot: Codable {
+  let publisher, topic, status: String
+  let selected, source: String?
+  let trace: [String]
+  let choices: [LinkChoice]
+}
+struct Followup: Encodable {
+  let command: String
+  let slots: [LinkSlot]
+}
 struct Result: Decodable {
   var title: String
   var text: String
   var ok: Bool
+  var slots: [LinkSlot]?
+  var linkLines: String?
 }
 final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate {
   let panel = Palette(
@@ -64,6 +87,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   let arrow = NSButton()
   let hideRun = NSButton()
   let copyResult = NSButton()
+  let copyLines = NSButton()
   let help = NSButton()
   var tray: NSStatusItem!
   var keyRef: EventHotKeyRef?
@@ -71,6 +95,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   var helping = false
   var unread = false
   var latest: Result?
+  var pending: [LinkSlot]?
+  let optionalTools = [
+    ("Firecrawl", "Use Firecrawl Cloud for public search misses"),
+    ("Ardia", "Use Ardia HTTP to retry unreadable public pages")
+  ]
+
+  @objc func changeTool(_ sender: NSMenuItem) {
+    guard let key = sender.representedObject as? String else { return }
+    UserDefaults.standard.set(sender.state != .on, forKey: key)
+  }
   var oldApp: NSRunningApplication?
   var registered = false
   func label(_ text: String, _ font: NSFont, _ color: NSColor) -> NSTextField {
@@ -101,6 +135,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   func applicationDidFinishLaunching(_ n: Notification) {
     tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     tray.button?.target = self
+    for (key, _) in optionalTools where CommandLine.arguments.contains("--enable-" + key.lowercased()) {
+      UserDefaults.standard.register(defaults: [key: true])
+    }
     tray.button?.action = #selector(trayClick)
     tray.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     tray.button?.toolTip = "Backstage   ⌃⌥B"
@@ -169,6 +206,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     button(copyResult, "Copy & hide   ⇧⌘C", #selector(copyAndHide))
     copyResult.contentTintColor = mint
     place(copyResult, 430, 117, 160, 30)
+    button(copyLines, "Copy link lines   ⇧⌘L", #selector(copyLinkLines))
+    copyLines.contentTintColor = mint
+    place(copyLines, 421, 160, 168, 28)
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     place(title, 20, 164, 490, 23)
     result.isEditable = false
@@ -206,6 +246,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     NSApp.mainMenu = menu
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
       guard let self = self, self.panel.isKeyWindow else { return e }
+      if e.keyCode == UInt16(kVK_ANSI_L)
+        && e.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift]
+        && !self.copyLines.isHidden {
+        self.copyLinkLines()
+        return nil
+      }
       if e.keyCode == 8
         && e.modifierFlags.intersection([.command, .shift, .control, .option]) == [
           .command, .shift,
@@ -256,6 +302,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       m.addItem(withTitle: "Clear result", action: #selector(clear), keyEquivalent: "").target =
         self
       m.addItem(.separator())
+      for (key, label) in optionalTools {
+        let item = m.addItem(withTitle: label, action: #selector(changeTool(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = key
+        item.state = UserDefaults.standard.bool(forKey: key) ? .on : .off
+      }
+      m.addItem(.separator())
       m.addItem(
         withTitle: "Quit Backstage", action: #selector(NSApplication.terminate(_:)),
         keyEquivalent: "q")
@@ -295,6 +348,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   @objc func clear() {
     latest = nil
+    pending = nil
     input.stringValue = ""
     helping = false
     unread = false
@@ -306,7 +360,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     panel.makeFirstResponder(input)
   }
   func controlTextDidChange(_ notification: Notification) {
-    if !busy { latest = nil }
+    if !busy {
+      let draft = input.stringValue.lowercased()
+      if !draft.isEmpty && !["pick ", "retry "].contains(where: {
+        $0.hasPrefix(draft) || draft.hasPrefix($0)
+      }) { pending = nil }
+      if pending == nil { latest = nil }
+    }
     helping = false
     render()
   }
@@ -323,6 +383,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     input.isEditable = !busy
     let op = input.stringValue.lowercased().split(separator: " ").first.map(String.init) ?? ""
     let hints = [
+      "downloads": "Mac download pages    ·    downloads OBS Studio | HandBrake",
+      "inspect": "Read a public publisher page    ·    inspect https://…",
+      "catalog": "Index public help titles locally    ·    catalog youtube",
+      "pick": "pick row number then choice    ·    pick 1 2",
+      "retry": "retry row publisher topic    ·    retry 1 Gmail filters",
       "find": "find exact phrase | file or folder",
       "json": "json orders.0.total | file.json    ·    or json keys",
       "read": "read 1 | image or PDF path",
@@ -348,7 +413,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       busy
       ? "Working…   Esc hides this window."
       : latest != nil
-        ? "Esc clears this result    ·    Type to start another request"
+        ? (pending == nil ? "Esc clears this result    ·    Type to start another request" : "Choose an article with pick or refine one row with retry")
         : hints[op] ?? "Return runs here    ·    Esc hides    ·    Type help for examples"
     let extra = helping ? Result(title: "Commands", text: commands, ok: true) : latest
     var lines = 0
@@ -369,6 +434,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     let canCopy = !helping && !busy && latest?.ok == true
     hideRun.isHidden = canCopy
     copyResult.isHidden = !canCopy
+    copyLines.isHidden = !canCopy || latest?.linkLines == nil
+    title.frame.size.width = copyLines.isHidden ? 550 : 397
     title.isHidden = extra == nil
     scroll.isHidden = extra == nil
     scroll.frame = NSRect(x: 20, y: 16, width: 570, height: content)
@@ -377,9 +444,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   }
   @objc func copyAndHide() {
     guard !busy, !helping, let value = latest, value.ok else { return }
+    copyAndReturn(value.text)
+  }
+  @objc func copyLinkLines() {
+    guard !busy, !helping, let value = latest, value.ok, let lines = value.linkLines else { return }
+    copyAndReturn(lines)
+  }
+  func copyAndReturn(_ text: String) {
     let board = NSPasteboard.general
     board.clearContents()
-    if board.setString(value.text, forType: .string) {
+    if board.setString(text, forType: .string) {
       hide()
     } else {
       hint.stringValue = "Could not copy. Select the result to copy it manually."
@@ -400,6 +474,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       clear()
       return
     }
+    let isFollowup = line.hasPrefix("pick ") || line.hasPrefix("retry ")
+    let retained = isFollowup ? pending : nil
+    if isFollowup && retained == nil {
+      latest = Result(title: "No pending links", text: "Start a links lookup first.", ok: false)
+      render()
+      return
+    }
+    if !isFollowup { pending = nil }
+    let options = optionalTools.map { key, _ in
+      (key, UserDefaults.standard.bool(forKey: key))
+    }
     helping = false
     busy = true
     latest = nil
@@ -411,13 +496,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       let reply = Pipe()
       worker.executableURL = Bundle.main.resourceURL!.appendingPathComponent("bin/python3.12")
       worker.arguments = ["-ISB", Bundle.main.path(forResource: "worker", ofType: "py")!]
+      var environment = ProcessInfo.processInfo.environment
+      for (key, enabled) in options {
+        environment["BACKSTAGE_" + key.uppercased()] = enabled ? "1" : "0"
+      }
+      worker.environment = environment
+      if retained != nil { worker.arguments = (worker.arguments ?? []) + ["--resume"] }
       worker.standardInput = data
       worker.standardOutput = reply
       worker.standardError = FileHandle.nullDevice
       var r = Result(title: "Could not run", text: "Check the Backstage installation.", ok: false)
       do {
+        let body: Data
+        if let slots = retained {
+          body = try JSONEncoder().encode(Followup(command: line, slots: slots))
+        } else {
+          body = Data(line.utf8)
+        }
         try worker.run()
-        try data.fileHandleForWriting.write(contentsOf: Data(line.utf8))
+        try data.fileHandleForWriting.write(contentsOf: body)
         try data.fileHandleForWriting.close()
         let bytes = reply.fileHandleForReading.readDataToEndOfFile()
         worker.waitUntilExit()
@@ -425,6 +522,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       } catch {}
       let finished = r
       DispatchQueue.main.async {
+        self.pending = finished.ok ? nil : (finished.slots ?? retained)
         self.latest = finished
         self.busy = false
         self.unread = !self.panel.isVisible

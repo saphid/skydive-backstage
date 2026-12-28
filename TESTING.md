@@ -24,6 +24,13 @@ Use the bundled demo or copies of the [sample files](examples). Test one thing a
 
 [Run real workflow checks](evals/README.md) against two versions, inspect failures, and score finished documents separately from tool lookups.
 
+## Check search recovery
+
+1. Try `links YouTube captions | Reddit change username`. If several caption articles qualify, check that Copy & hide is unavailable. Choose an article by its displayed number. Verify that the accepted Reddit URL is still second and that the clipboard contains exactly two lines.
+2. Try `downloads OBS Studio | HandBrake | VLC`. Check the actual publisher and platform. A generic mirror does not establish publisher identity.
+3. Run `links Reddit change username` twice. A first-party answer should be labelled Local index on the second run. Keep release checksums out of the cache.
+4. Compare `inspect https://www.videolan.org/vlc/` with `ardia https://www.videolan.org/vlc/` after opting in. Verify that neither opens a tab. Switch the Ardia option off and check that the explicit request is declined.
+
 ## Automated checks
 
 Run the three commands under [Build from source](README.md#build-from-source). The unit suite uses temporary files and mocked services. The packaged suite runs with a disposable home and no developer tools on PATH. It exercises the demo, verifies the caption text in three decoded frames with Vision, checks the audio and video streams, checks PDF order and checks output collisions. The tests use no personal accounts. The first OCR call can take a while as macOS prepares its models.

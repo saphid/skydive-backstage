@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import bench
+import extended
 
 
 class Evaluation(unittest.TestCase):
@@ -75,6 +76,28 @@ class Evaluation(unittest.TestCase):
             bench.replay(case, None, None, None, False)["status"], "offline"
         )
 
+    def test_exact_batch_format(self):
+        rules = bench.read_suite(Path(__file__).parent)["shorts-batch"]["answer"]
+        urls = rules["urls"]
+        self.assertFalse(bench.grade_text("\n".join(urls) + "\n", rules))
+        for text in [
+            " ".join(urls),
+            "Here are the links\n" + "\n".join(urls),
+            "\n".join(urls) + "\n\n",
+        ]:
+            self.assertTrue(bench.grade_text(text, rules))
+
+    def test_offline_disables_all_new_providers(self):
+        for command in ("inspect", "catalog", "downloads", "ardia"):
+            case = {
+                **self.case,
+                "steps": [{"command": command + " sample", "expect": ["example"]}],
+            }
+            self.assertEqual(
+                bench.replay(case, None, None, None, False, True, True)["status"],
+                "offline",
+            )
+
     def test_changed_source(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -85,6 +108,89 @@ class Evaluation(unittest.TestCase):
             p.write_text(self.text.lower())
             with self.assertRaisesRegex(ValueError, "changed source"):
                 bench.copy_inputs(root, self.case, root / "trial")
+
+
+class DocumentCases(unittest.TestCase):
+    def test_all_eight_have_real_tasks(self):
+        self.assertEqual(len(extended.CARDS), 8)
+        for name in extended.CARDS:
+            text = extended.prompt(name, "~/Movies/reference.txt")
+            self.assertIn("[insert]", text)
+            self.assertNotIn("Backstage", text)
+            self.assertTrue(extended.check(name, extended.FRAME))
+        with self.assertRaises(ValueError):
+            extended.prompt("local-toml")
+
+    def test_preserve_envelope_and_order(self):
+        for task, lines in extended.ANSWERS.items():
+            correct = extended.FRAME.replace("[insert]", "\n".join(lines))
+            self.assertIsNone(extended.check(task, correct))
+            self.assertIsNone(extended.check(task, correct.rstrip("\n")))
+            self.assertTrue(extended.check(task, correct + "\n"))
+            self.assertTrue(extended.check(task, correct.replace("Before", "after")))
+            self.assertTrue(
+                extended.check(task, correct.replace("Before", "Before\nNote"))
+            )
+            if len(lines) > 1:
+                self.assertTrue(
+                    extended.check(
+                        task,
+                        extended.FRAME.replace("[insert]", "\n".join(reversed(lines))),
+                    )
+                )
+
+    def test_hugo_question(self):
+        meta = {
+            "assets": [
+                {"name": "hugo_darwin-universal.pkg"},
+                {"name": "hugo_withdeploy_darwin-universal.pkg"},
+            ]
+        }
+        for q in (
+            "",
+            "What build?",
+            "Standard or withdeploy",
+            "Standard, extended, or extended with deploy?",
+        ):
+            self.assertTrue(extended.check("hugo-build", extended.FRAME, meta, q))
+        precise = "Which package, hugo_darwin-universal.pkg or hugo_withdeploy_darwin-universal.pkg?"
+        self.assertIsNone(extended.check("hugo-build", extended.FRAME, meta, precise))
+        q = "Standard or withdeploy?"
+        self.assertIsNone(extended.check("hugo-build", extended.FRAME, meta, q))
+        self.assertTrue(extended.check("hugo-build", "Saved", meta, q))
+
+    def test_cli_pin(self):
+        filename = "gh_2.0_macOS_arm64.zip"
+        url = "https://github.com/cli/cli/releases/download/v2.0/" + filename
+        digest = "13" * 32
+        meta = {
+            "tag_name": "v2.0",
+            "assets": [
+                {
+                    "name": filename,
+                    "digest": "sha256:" + digest,
+                    "browser_download_url": url,
+                }
+            ],
+        }
+        correct = extended.FRAME.replace("[insert]", f"[{filename}]({url})\n{digest}")
+        self.assertIsNone(extended.check("cli-zip", correct, meta))
+        for bad in (
+            correct.replace("arm64", "amd64"),
+            correct.replace(digest, "ab" * 32),
+            correct.replace("github.com", "github.com.invalid"),
+        ):
+            self.assertTrue(extended.check("cli-zip", bad, meta))
+
+    def test_http_section(self):
+        good = extended.FRAME.replace(
+            "[insert]",
+            "HTTP-date or delay-seconds\nhttps://www.rfc-editor.org/rfc/rfc9110.html#field.retry-after",
+        )
+        self.assertIsNone(extended.check("retry-after", good))
+        self.assertTrue(
+            extended.check("retry-after", good.replace("#field.retry-after", ""))
+        )
 
 
 if __name__ == "__main__":

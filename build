@@ -14,7 +14,7 @@ swiftc -file-prefix-map "$PWD"=. Main.swift -framework Carbon -o "$app/MacOS/Bac
 swiftc -file-prefix-map "$PWD"=. -suppress-warnings Render.swift -o "$res/Render"
 swiftc -file-prefix-map "$PWD"=. ReadText.swift -o "$bin/readtext"
 cp Info.plist "$app/"
-cp worker.py Skydive.txt examples/Start.mp4 "$res/"
+cp worker.py discovery.py Skydive.txt examples/Start.mp4 "$res/"
 cp tools.lock prepare-tools "$res/Notices/"
 cp "$tools"/ffmpeg-8.1.4/{ffmpeg,ffprobe} "$bin/"
 cp "$tools"/ffmpeg-8.1.4/COPYING.LGPLv2.1 "$res/Notices/FFmpeg.txt"

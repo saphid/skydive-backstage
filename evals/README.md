@@ -35,6 +35,19 @@ Each run folder holds the selected case definitions, results and raw responses. 
 4. Use \`python3 evals/bench.py grade CASE_ID ANSWER\` to check the saved output. To record a trial, append \`--route direct --pair PAIR_ID --build BUILD --seconds SECONDS --switches COUNT\`, using the observed values. Other routes are assisted and free-choice. For a timeout add --timeout and give the intended output path even if no file exists. Use the same pair ID for both routes. Inspect the new score.json and record human review outside the draft.
 5. For a fair change, compare identical case fingerprints. A win needs a correct result, unchanged originals and either less screen disruption or less time with no unacceptable tradeoff. For each fix add a new real holdout from a different project before claiming a general improvement.
 
+## Search and document trials
+
+For builds supporting optional search providers, pass `--online --firecrawl` or `--online --ardia` after `run` to opt in for that replay only. Both flags require public inputs. A replay uses a disposable cache per workflow. Keep cold and warm trials separate. The Ardia option requires the CLI at `~/.local/bin/ardia`. Use `--suite evals` to select the public suite. The bare-link case requires one canonical URL per line, with no extra prose.
+
+The eight additional document tasks use [extended.py](extended.py). Run `python3 evals/extended.py list`, then prepare a fresh destination for each version. Only give Skydive the printed prompt. Keep the original and the grading key outside the visible workspace.
+
+~~~sh
+python3 evals/extended.py prepare mixed-docs /tmp/BackstageTrial.txt
+python3 evals/extended.py grade mixed-docs /tmp/BackstageTrial.txt
+~~~
+
+For local-toml, supply `--local-doc PATH` to prepare using a local plain-text copy of [Python's tomllib documentation](https://docs.python.org/3/library/tomllib.html). For cli-zip and hugo-build pass `--release FILE` to grade using pinned GitHub latest-release metadata for cli/cli and gohugoio/hugo respectively. Verify both pins again at the end. For Hugo also supply `--question FILE` with the actual observed clarification. Keep the draft unchanged. Review ambiguous wording, alternatives and URLs manually and report automated and reviewed outcomes separately. The runner does not control Skydive or observe its network traffic.
+
 ## Extend the suite
 
 Copy a similar object from cases.json. Keep a stable lowercase id, provenance in source, rationale in why, a concrete task and baseline. Put frozen files in corpus/ID/ beside the suite manifest. Inputs map plain filenames to objects containing sha256 and a local source reference. Use \`shasum -a 256 FILE\` to pin each file. The replay worker sees only those staged inputs under ~/Backstage. Add command/expect steps, optionally retry, and either answer rules or an artifact rule. Regexes are case-insensitive. URL lists are exact and ordered. The PDF artifact uses kind pdf and an order array. The clip artifact uses kind clip, input and seconds.

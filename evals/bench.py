@@ -115,6 +115,8 @@ def grade_text(text, rules):
     errors += [
         "forbidden: " + p for p in rules["reject"] if re.search(p, text, re.IGNORECASE)
     ]
+    if rules.get("bare_lines") and text.splitlines() != rules["urls"]:
+        errors.append("Expected exactly one bare URL per line")
     if rules.get("urls") is not None:
         urls = [s.rstrip(".,;!") for s in re.findall(r"https?://[^\s<>()\x60]+", text)]
         if urls != rules["urls"]:
@@ -278,13 +280,21 @@ def intact(c, inputs):
 
 
 def bundle_id(res):
-    paths = [res / "worker.py", res / "Render", *sorted((res / "bin").iterdir())]
+    paths = [
+        res / "worker.py",
+        res / "discovery.py",
+        res / "Render",
+        *sorted((res / "bin").iterdir()),
+    ]
     return hashlib.sha256(
         "".join(sha(p) for p in paths if p.is_file()).encode()
     ).hexdigest()[:16]
 
 
-def replay(c, folder, base, res, network):
+ONLINE = {"web", "links", "release", "catalog", "downloads", "inspect", "ardia"}
+
+
+def replay(c, folder, base, res, network, firecrawl=False, ardia=False):
     r = {
         "id": c["id"],
         "fingerprint": fingerprint(c),
@@ -294,7 +304,7 @@ def replay(c, folder, base, res, network):
     }
     name = c["id"]
     if not network and any(
-        s[k].split()[0] in ("web", "links", "release")
+        s[k].split()[0] in ONLINE
         for s in c["steps"]
         for k in ("command", "retry")
         if k in s
@@ -311,6 +321,14 @@ def replay(c, folder, base, res, network):
             "HOME": str(home),
             "CFFIXED_USER_HOME": str(home),
         }
+        if network and firecrawl:
+            env["BACKSTAGE_FIRECRAWL"] = "1"
+        if network and ardia:
+            cli = Path.home() / ".local/bin/ardia"
+            ensure(cli.is_file(), "Missing Ardia CLI")
+            (home / ".local/bin").mkdir(parents=True)
+            (home / ".local/bin/ardia").symlink_to(cli)
+            env["BACKSTAGE_ARDIA"] = "1"
         errors = []
         for n, step in enumerate(c["steps"]):
             for attempt in ["command", "retry"]:
@@ -331,7 +349,7 @@ def replay(c, folder, base, res, network):
                     "audio",
                 }
                 if network:
-                    allowed.update({"web", "links", "release"})
+                    allowed.update(ONLINE)
                 ensure(cmd.split()[0] in allowed, "unsupported route")
                 start = time.monotonic()
                 raw = sp.run(
@@ -417,6 +435,14 @@ def main():
     sub.add_parser("history")
     run = sub.add_parser("run")
     run.add_argument("--online", action="store_true")
+    run.add_argument(
+        "--firecrawl",
+        action="store_true",
+        help="Allow keyless Firecrawl for public online probes",
+    )
+    run.add_argument(
+        "--ardia", action="store_true", help="Allow isolated Ardia HTTP reading"
+    )
     run.add_argument("--only", nargs="+")
     diff = sub.add_parser("compare")
     diff.add_argument("runs", type=Path, nargs=2)
@@ -432,6 +458,8 @@ def main():
     check.add_argument("--switches", type=int)
     check.add_argument("--timeout", action="store_true")
     a = p.parse_args()
+    if a.verb == "run" and (a.firecrawl or a.ardia) and not a.online:
+        p.error("Optional search providers require --online")
     os.umask(0o077)
     folder = a.suite.resolve()
     if a.verb == "compare":
@@ -526,6 +554,8 @@ def main():
         "start": base.name,
         "bundle": bundle_id(res),
         "online": a.online,
+        "firecrawl": a.firecrawl,
+        "ardia": a.ardia,
         "version": VERSION,
         "cases": [],
     }
@@ -536,7 +566,7 @@ def main():
     )
     write(base / "cases.json", [suite[k] for k in ids])
     for k in ids:
-        case = replay(suite[k], folder, base, res, a.online)
+        case = replay(suite[k], folder, base, res, a.online, a.firecrawl, a.ardia)
         print(k, case["kind"], case["status"], case.get("errors", []), flush=True)
         report["cases"].append(case)
         write(base / "results.json", report)
