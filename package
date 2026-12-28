@@ -1,0 +1,17 @@
+#!/bin/zsh
+set -euo pipefail
+cd "$0:A:h"
+codesign --verify --deep --strict Backstage.app
+mkdir -p work
+stage=$(mktemp -d work/package.XXXXXXXX)
+mkdir "$stage/release"
+ditto --norsrc --noextattr Backstage.app "$stage/release/Backstage.app"
+cp README.md Skydive.txt TESTING.md THIRD_PARTY.md "$stage/release/"
+cp -R examples assets "$stage/release/"
+cp tools.lock prepare-tools "$stage/release/"
+zip="$stage/Backstage-Apple-Silicon.zip"
+ditto -c -k --norsrc --noextattr "$stage/release" "$zip"
+ditto -x -k "$zip" "$stage/unpacked"
+codesign --verify --deep --strict "$stage/unpacked/Backstage.app"
+diff -qr "$stage/release" "$stage/unpacked"
+shasum -a 256 "$zip"

@@ -1,0 +1,38 @@
+#!/bin/zsh
+set -euo pipefail
+cd "$0:A:h"
+root=$PWD
+mkdir -p work/downloads
+cd work/downloads
+while read -r digest url; do
+    file=$url:t
+    if [[ ! -f "$file" ]]; then
+        curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 "$url" -o "$file.part"
+        mv "$file.part" "$file"
+    fi
+    echo "$digest  $file" | shasum -a 256 -c -
+done < "$root/tools.lock"
+for file in ripgrep-16.0.0-aarch64-apple-darwin.tar.gz cpython-3.12.13%2B20260610-aarch64-apple-darwin-install_only_stripped.tar.gz; do
+    tar -xf "$file"
+done
+GOBIN=$PWD CGO_ENABLED=0 GOMAXPROCS=4 go install -trimpath -ldflags='-s -w' github.com/pdfcpu/pdfcpu/cmd/pdfcpu@v0.16.4
+go version -m pdfcpu | grep -Fq 'h1:XW7q98xu3vNAimTSX93fIWnTDA2F0zz8mu88wiXoMjU='
+export MACOSX_DEPLOYMENT_TARGET=14.0
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+src=ffmpeg-8.1.4
+if [[ ! -f "$src/configure" ]]; then tar -xf "$src.tar.xz"; fi
+cd "$src"
+if [[ ! -f ffbuild/config.mak ]]; then
+    ./configure --disable-autodetect --disable-doc --disable-debug --disable-ffplay \
+        --disable-everything --disable-network --disable-avdevice --disable-shared --enable-static \
+        --enable-videotoolbox --enable-audiotoolbox --enable-zlib --enable-small \
+        --enable-protocol=file,pipe \
+        --enable-demuxer=mov,matroska,avi,mp3,wav,flac,aac,ogg,image2,png_pipe,jpeg_pipe \
+        --enable-muxer=mp4,mov,ipod,image2,wav,null,matroska \
+        --enable-parser=h264,hevc,aac,mpegaudio,opus,vp9,av1,png,flac \
+        --enable-decoder=h264,hevc,mpeg4,prores,mjpeg,png,vp8,vp9,aac,ac3,eac3,mp3,pcm_s16le,pcm_s24le,pcm_f32le,alac,opus,flac,vorbis \
+        --enable-encoder=h264_videotoolbox,aac,png,mjpeg,pcm_s16le,wrapped_avframe \
+        --enable-filter=overlay,scale,format,aformat,aresample,anull,null,trim,atrim,setpts,asetpts,transpose,hflip,vflip,pad,split,asplit,fps \
+        --enable-bsf=aac_adtstoasc,h264_mp4toannexb
+fi
+nice -n 12 make -j4 ffmpeg ffprobe

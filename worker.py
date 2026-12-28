@@ -1,0 +1,902 @@
+"""One typed request per process. No shell or user-selected RPC endpoints."""
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+HOME = Path.home()
+TOOLBIN = Path(__file__).resolve().parent / "bin"
+TOOLS = {
+    "mail": "tools.google.gmail_messages_search",
+    "body": "tools.google.gmail_message_get",
+    "drive": "tools.google.drive_search",
+    "calendar": "tools.google.calendar_events",
+    "docs": 'tools["openai-developer-docs"].search_openai_docs',
+}
+
+
+class Problem(Exception):
+    pass
+
+
+def check(ok, message):
+    if not ok:
+        raise Problem(message)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise Problem("Service redirected. No data forwarded.")
+
+
+def fetch(req, session=None):
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+        req, timeout=15
+    ) as response:
+        if session is not None and response.headers.get("Mcp-Session-Id"):
+            session["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
+        blob = response.read(3_000_001)
+    check(len(blob) <= 3_000_000, "Response too large. Narrow your search.")
+    return blob.decode("utf-8")
+
+
+def executor_config():
+    file = HOME / ".config/backstage/executor.json"
+    check(
+        file.is_file() and not file.is_symlink(),
+        "Optional connection required. See Executor setup in the guide.",
+    )
+    mode = file.stat()
+    check(
+        mode.st_uid == os.getuid() and stat.S_IMODE(mode.st_mode) == 0o600,
+        "Use a private configuration file owned by you with mode 0600.",
+    )
+    try:
+        data = json.loads(file.read_text())
+        endpoint = data["endpoint"]
+        parts = urllib.parse.urlsplit(endpoint)
+        token = data["token"]
+        check(
+            parts.scheme == "https"
+            and parts.hostname
+            and not parts.username
+            and not parts.password
+            and not parts.query
+            and not parts.fragment
+            and all(c.isprintable() and not c.isspace() for c in endpoint),
+            "Use an HTTPS endpoint without embedded credentials or a query.",
+        )
+        check(
+            isinstance(token, str) and re.fullmatch(r"[!-~]+", token),
+            "Check the Executor token format.",
+        )
+        return endpoint, token
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise Problem("Check the private Executor configuration file.")
+
+
+def rpc(tool, args):
+    endpoint, token = executor_config()
+    packet = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "call",
+            "arguments": {"calls": {"path": TOOLS[tool], "input": args}},
+        },
+    }
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    def post(msg):
+        raw = fetch(
+            urllib.request.Request(
+                endpoint, data=json.dumps(msg).encode(), headers=headers
+            ),
+            headers,
+        )
+        if "id" not in msg:
+            return
+        if not raw.lstrip().startswith("{"):
+            raw = next(
+                (
+                    line[5:]
+                    for line in raw.splitlines()
+                    if line.startswith("data:") and '"id"' in line
+                ),
+                "",
+            )
+        return json.loads(raw)
+
+    try:
+        initial = post(
+            {
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": 0,
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "Backstage", "version": "1.2"},
+                },
+            }
+        )
+        headers["MCP-Protocol-Version"] = initial["result"]["protocolVersion"]
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return post(packet)
+    finally:
+        if "Mcp-Session-Id" in headers:
+            try:
+                fetch(
+                    urllib.request.Request(endpoint, headers=headers, method="DELETE")
+                )
+            except Exception:
+                pass
+
+
+def remote(tool, **args):
+    packet = rpc(tool, args)
+    action = packet.get("result", {}).get("structuredContent", {})
+    check(
+        action.get("status") not in ("approval-required", "input-required"),
+        "Executor needs attention. Open Executor to review.",
+    )
+    result = action.get("execution", {}).get("value") or {}
+    check(
+        result.get("ok") and result.get("path") == TOOLS[tool],
+        "Executor could not complete that lookup. Check the connection.",
+    )
+    data = result["value"]
+    check(
+        not data.get("isError"),
+        "Lookup declined. Check your query and Executor access.",
+    )
+    return data.get("structuredContent") or json.loads(data["content"][0]["text"])
+
+
+def clean(value, limit=180):
+    value = " ".join(str(value or "").split())
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def output(title, text, ok=True):
+    return {"title": title, "text": text, "ok": ok}
+
+
+def listings(title, rows):
+    if not rows:
+        return output("No matches", "Try a broader search.", False)
+    return output(title + "  ·  " + str(len(rows)) + " shown", "\n\n".join(rows))
+
+
+def search(op, q):
+    check(0 < len(q) <= 400, "Include a short search query.")
+    if op == "web":
+        url = "https://www.bing.com/search?" + urllib.parse.urlencode(
+            {"q": q, "format": "rss", "setlang": "en", "cc": "AU"}
+        )
+        feed = ET.fromstring(fetch(urllib.request.Request(url)))
+        rows = feed.findall("./channel/item")[:4]
+        terms = set(re.findall(r"[a-z0-9]{3,}", q.lower()))
+        relevant = lambda row: any(
+            t in (" ".join(row.itertext())).lower() for t in terms
+        )
+        if terms and rows:
+            rows = [x for x in rows if relevant(x)]
+            check(rows, "No close Bing RSS matches. Try different terms.")
+        return listings(
+            "Bing RSS",
+            [
+                clean(x.findtext("title"), 90)
+                + "\n"
+                + clean(x.findtext("description"), 140)
+                + "\n"
+                + clean(x.findtext("link"), 360)
+                for x in rows
+            ],
+        )
+    if op == "docs":
+        rows = remote("docs", query=q, limit=4)["hits"]
+        return listings(
+            "OpenAI Docs",
+            [
+                clean(" › ".join(v for v in x["hierarchy"].values() if v), 120)
+                + "\n"
+                + clean(x["url"], 360)
+                for x in rows
+            ],
+        )
+    if op == "drive":
+        rows = remote(op, query=q, max=5)["files"]
+        return listings(
+            "Drive",
+            [
+                clean(x.get("name"))
+                + "\n"
+                + clean(x.get("webViewLink") or x.get("id"), 320)
+                for x in rows
+            ],
+        )
+    if op == "calendar":
+        try:
+            day = (
+                dt.date.today()
+                if q == "today"
+                else dt.date.today() + dt.timedelta(days=1)
+                if q == "tomorrow"
+                else dt.date.fromisoformat(q)
+            )
+        except ValueError:
+            raise Problem("Use calendar today, tomorrow or YYYY-MM-DD.")
+        rows = remote(
+            op, **{"from": str(day), "to": str(day + dt.timedelta(days=1)), "max": 12}
+        )["events"]
+
+        def when(x):
+            s = x.get("start", {})
+            return (
+                (s.get("dateTime", "")[11:16] or "All day")
+                if isinstance(s, dict)
+                else clean(s)
+            )
+
+        return listings(
+            str(day),
+            [when(x) + "   " + clean(x.get("summary") or "Busy", 100) for x in rows],
+        )
+    raise Problem("Unknown search.")
+
+
+def fields(header, allowed):
+    parts = header.lower().split(None, 2)
+    check(
+        len(parts) == 3 and re.fullmatch("[1-9]", parts[1]),
+        "Include a field count and list. Example: mail 2 subject,date | invoices",
+    )
+    n = int(parts[1])
+    keys = [k.strip() for k in parts[2].split(",")]
+    check(
+        len(set(keys) - {""}) == len(keys) == n,
+        f"Expected {n} distinct fields. Check the list before sending.",
+    )
+    check(set(keys) <= set(allowed), "Choose fields from " + ", ".join(allowed) + ".")
+    return keys
+
+
+def checked(keys, values, source):
+    missing = [k for k in keys if not values.get(k)]
+    text = "\n".join(k + "    " + clean(values.get(k) or "Missing", 260) for k in keys)
+    return output(
+        ("Missing " + ", ".join(missing))
+        if missing
+        else f"{source}  ·  {len(keys)} of {len(keys)} fields",
+        text,
+        not missing,
+    )
+
+
+PATTERNS = {
+    "amount": r"\b(?:grand total|total|amount paid|amount due)\s*[:=]?\s*((?:A?\$|AUD|USD|£|€)\s*[0-9,]+(?:\.\d{2})?)",
+    "booking": r"\bbooking\s*(?:reference|ref|number|id|code|#)\s*[:#-]?\s*([a-z0-9-]{4,28})\b",
+    "invoice": r"\binvoice\s*(?:number|no\.?|id|#)\s*[:#-]?\s*([a-z0-9-]{3,28})\b",
+}
+
+
+def mail(keys, q):
+    check(0 < len(q) <= 500, "Include a Gmail search.")
+    rows = remote("mail", query=q, max=5)["messages"]
+    if not rows:
+        return output("No matches", "No matching Gmail messages.", False)
+    if keys is None:
+        return listings(
+            "Gmail",
+            [
+                clean(x.get("subject"), 120)
+                + "\n"
+                + clean(x.get("from"), 80)
+                + "   "
+                + clean(x.get("date"), 40)
+                for x in rows
+            ],
+        )
+    row = rows[0]
+    values = {k: row.get(k) for k in keys}
+    if set(keys) & PATTERNS.keys():
+        body = remote("body", messageId=row["id"], sanitize=True)["body"]
+        for k in set(keys) & PATTERNS.keys():
+            matches = set(re.findall(PATTERNS[k], body, re.I))
+            values[k] = next(iter(matches)) if len(matches) == 1 else None
+    return checked(keys, values, "Latest match")
+
+
+def local_path(raw):
+    p = Path(raw).expanduser()
+    check(p.is_absolute(), "Use a full path or ~/Backstage/filename.")
+    p = p.resolve()
+    check(
+        any(
+            not (HOME / d).is_symlink() and p.is_relative_to(HOME / d)
+            for d in ("Backstage", "Documents", "Downloads", "Movies", "Desktop")
+        )
+        and not any(t.startswith(".") for t in p.parts),
+        "Choose a visible path in Backstage, Documents, Downloads, Movies or Desktop.",
+    )
+    return p
+
+
+def local_file(raw):
+    p = local_path(raw)
+    check(p.is_file(), "Choose a readable file.")
+    return p
+
+
+def file_info(keys, p):
+    values = {}
+    if "bytes" in keys:
+        values["bytes"] = str(p.stat().st_size)
+    if set(keys) & {"lines", "words", "unique"}:
+        check(
+            p.stat().st_size <= 32_000_000,
+            "Use a text file under 32 MB for line counts.",
+        )
+        data = p.read_bytes()
+        check(b"\0" not in data, "Line counts need a text file.")
+        for k in keys:
+            if k in ("words", "lines"):
+                values[k] = (
+                    sp.check_output(
+                        ["/usr/bin/wc", "-w" if k == "words" else "-l"],
+                        input=data,
+                        timeout=8,
+                    )
+                    .decode()
+                    .strip()
+                )
+            if k == "unique":
+                sorted_data = sp.check_output(
+                    ["/usr/bin/sort", "-u"], input=data, timeout=10
+                )
+                values[k] = str(len(sorted_data.splitlines()))
+    if set(keys) & {"width", "height", "duration"}:
+        m = json.loads(
+            sp.check_output(
+                [
+                    TOOLBIN / "ffprobe",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file",
+                    "-format_whitelist",
+                    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height:format=duration",
+                    "-of",
+                    "json",
+                    p,
+                ],
+                timeout=12,
+                stderr=sp.DEVNULL,
+            )
+        )
+        if m["streams"]:
+            values.update(m["streams"][0])
+        if "duration" in m["format"]:
+            values["duration"] = str(round(float(m["format"]["duration"]), 3)) + " s"
+    return checked(keys, values, p.name)
+
+
+def tool_check():
+    tests = {
+        "ffmpeg": ["-version"],
+        "ffprobe": ["-version"],
+        "rg": ["--version"],
+        "jq": ["--version"],
+        "pdfcpu": ["version", "--conf", "disable", "--offline"],
+        "readtext": ["--version"],
+        "/usr/bin/sips": ["--version"],
+    }
+    rows = []
+    missing = []
+    for name, options in tests.items():
+        try:
+            version = sp.check_output(
+                [TOOLBIN / name, *options], timeout=6, stderr=sp.DEVNULL, text=True
+            ).splitlines()[0]
+            if name == "pdfcpu":
+                version = "pdfcpu " + version.split()[-1]
+            rows.append(clean(version.split(" Copyright")[0], 55))
+        except (OSError, sp.SubprocessError, IndexError):
+            missing.append(name)
+    if missing:
+        return output("Missing tools", ", ".join(missing), False)
+    return output(
+        "Local tools ready", "\n".join(rows) + "\nType help for command examples."
+    )
+
+
+def invoke(tool, *args, timeout=30, data=None):
+    result = sp.run(
+        [TOOLBIN / tool, *args],
+        input=data,
+        stdout=sp.PIPE,
+        stderr=sp.DEVNULL,
+        timeout=timeout,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"},
+    )
+    if tool == "rg" and result.returncode == 1:
+        return ""
+    if result.returncode:
+        reason = (
+            clean(result.stdout.decode("utf-8", "replace"))
+            if tool == "readtext"
+            else ""
+        )
+        raise Problem(
+            reason
+            or f"{Path(tool).name} failed. Check the file, format and requested range."
+        )
+    return result.stdout.decode("utf-8", "replace").strip()
+
+
+def publish(label, suffix, generate):
+    directory = HOME / "Backstage"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        draft = Path(scratch) / ("export." + suffix)
+        generate(draft)
+        check(draft.is_file() and draft.stat().st_size > 0, "No output was produced.")
+        final = directory / (label + "-" + os.urandom(6).hex() + "." + suffix)
+        os.link(draft, final)
+    return output(label + " saved", str(final))
+
+
+def one(args):
+    check(len(args) == 1 and args[0], "Use | followed by one file path.")
+    return local_file(args[0])
+
+
+def text_search(term, args):
+    check(
+        len(args) == 1 and args[0] and 0 < len(term) <= 200,
+        "Use find words | ~/Backstage/folder",
+    )
+    source = local_path(args[0])
+    check(source.is_dir() or source.is_file(), "Choose a readable file or folder.")
+    flags = [
+        "--no-config",
+        "--fixed-strings",
+        "--ignore-case",
+        "--no-heading",
+        "--line-number",
+        "--with-filename",
+        "--color=never",
+        "--max-count=8",
+        "--max-columns=240",
+        "--max-columns-preview",
+        "--max-filesize=8M",
+        "--threads=1",
+        "--no-ignore",
+    ]
+    if source.is_dir():
+        # Explicit inputs bound the preview and keep traversal inside the chosen folder.
+        files = []
+        for folder, dirs, names in os.walk(source):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not d.startswith(".") and not (Path(folder) / d).is_symlink()
+            )
+            for name in sorted(names):
+                p = Path(folder) / name
+                if name.startswith(".") or p.is_symlink() or not p.is_file():
+                    continue
+                if p.suffix.lower() in {
+                    ".txt",
+                    ".md",
+                    ".csv",
+                    ".log",
+                    ".json",
+                    ".tsv",
+                    ".html",
+                    ".xml",
+                    ".py",
+                    ".swift",
+                    ".js",
+                    ".ts",
+                    ".yaml",
+                    ".yml",
+                    ".rtf",
+                }:
+                    files.append(p)
+                    check(
+                        len(files) <= 200,
+                        "Choose a folder with at most 200 text files.",
+                    )
+        check(files, "No supported text files in this folder.")
+    else:
+        files = [source]
+    check(
+        sum(p.stat().st_size for p in files) <= 64_000_000
+        and all(p.stat().st_size <= 8_000_000 for p in files),
+        "Search at most 64 MB total, 8 MB per file.",
+    )
+    hits = invoke("rg", *flags, "--", term, *files).splitlines()
+    check(hits, "No matching lines.")
+    prefix = str(source if source.is_dir() else source.parent) + "/"
+    return output(
+        "Matching lines  ·  up to 8",
+        "\n".join(clean(x.removeprefix(prefix), 280) for x in hits[:8]),
+    )
+
+
+def json_lookup(selector, p):
+    check(
+        p.suffix.lower() == ".json" and p.stat().st_size <= 8_000_000,
+        "Use a JSON file up to 8 MB.",
+    )
+    check(
+        selector == "keys"
+        or re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*", selector),
+        "Use json keys or a dotted path like json orders.0.total",
+    )
+    path = [int(k) if k.isdigit() else k for k in selector.split(".")]
+    # Keep filters constant. Only pass the parsed field names and indices as data.
+    query = "keys" if selector == "keys" else "getpath($p)"
+    raw = invoke("jq", "-c", "--argjson", "p", json.dumps(path), query, p)
+    check(raw and raw != "null", "No value at this path.")
+    return output("JSON  ·  " + selector, clean(raw, 2000))
+
+
+def pdf_count(p):
+    check(p.suffix.lower() == ".pdf", "Select PDF files.")
+    info = invoke("pdfcpu", "info", "--offline", "--conf", "disable", "--json", p)
+    return int(json.loads(info)["infos"][0]["pageCount"])
+
+
+def pdf_job(op, q, args):
+    flags = ["--offline", "--conf", "disable", "--quiet"]
+    if op == "merge":
+        check(
+            q.isdecimal() and 2 <= int(q) <= 12 and len(args) == int(q),
+            "Use merge COUNT | first.pdf | second.pdf with 2–12 paths.",
+        )
+        paths = [local_file(x) for x in args]
+        expected = sum(pdf_count(p) for p in paths)
+
+        def generate(dst):
+            invoke("pdfcpu", "merge", *flags, dst, *paths, timeout=120)
+            check(pdf_count(dst) == expected, "Merged page count did not match.")
+
+        return publish("Merged", "pdf", generate)
+    p = one(args)
+    check(
+        re.fullmatch(
+            r"[1-9]\d{0,4}(?:-[1-9]\d{0,4})?(?:,[1-9]\d{0,4}(?:-[1-9]\d{0,4})?)*", q
+        ),
+        "Use pages 1-3,5 | ~/Downloads/report.pdf",
+    )
+    total = pdf_count(p)
+    previous = expected = 0
+    for item in q.split(","):
+        bounds = list(map(int, item.split("-")))
+        check(
+            previous < bounds[0] <= bounds[-1] <= total,
+            f"Use increasing, non-overlapping pages within 1–{total}.",
+        )
+        previous = bounds[-1]
+        expected += previous - bounds[0] + 1
+
+    def generate(dst):
+        invoke("pdfcpu", "trim", *flags, "--pages", q, p, dst, timeout=120)
+        check(pdf_count(dst) == expected, "Extracted page count did not match.")
+
+    return publish("Pages", "pdf", generate)
+
+
+def image_job(op, q, p):
+    is_pdf = p.suffix.lower() == ".pdf"
+    check(
+        (op == "read" and is_pdf)
+        or p.suffix.lower()
+        in (".png", ".jpg", ".jpeg", ".heic", ".tiff", ".tif", ".webp"),
+        "Choose a PNG, JPEG, HEIC, TIFF or WebP image, or use read with a PDF.",
+    )
+    if op == "read":
+        check(
+            q == "" or re.fullmatch("[1-9][0-9]{0,4}", q), "Use read 1 | image or PDF."
+        )
+        text = invoke("readtext", p, q or "1", timeout=120)
+        check(text, "No readable text found.")
+        return output(
+            "Page " + (q or "1") + "  ·  " + p.name,
+            text if len(text) <= 2800 else text[:2800] + "… [preview]",
+        )
+    m = re.fullmatch(r"(\d{1,4}) (png|jpeg|jpg)", q.lower())
+    check(
+        m and 16 <= int(m[1]) <= 8192,
+        "Use resize 1200 jpeg | image path. Choose 16–8192 pixels.",
+    )
+    fmt = "png" if m[2] == "png" else "jpeg"
+
+    def generate(dst):
+        invoke("/usr/bin/sips", "-s", "format", fmt, "-Z", m[1], p, "--out", dst)
+        sizes = re.findall(
+            r"pixel(?:Width|Height): (\d+)",
+            invoke("/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", dst),
+        )
+        check(
+            len(sizes) == 2 and max(map(int, sizes)) == int(m[1]),
+            "Could not verify image size.",
+        )
+
+    return publish("Resized", fmt, generate)
+
+
+def media(op, q, p):
+    check(
+        p.suffix.lower() in (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"),
+        "Choose a local video file.",
+    )
+    common = [
+        "-nostdin",
+        "-n",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi",
+    ]
+    if op == "audio":
+        check(not q, "Use audio | video path.")
+        return publish(
+            "Audio",
+            "m4a",
+            lambda dst: invoke(
+                "ffmpeg",
+                *common,
+                "-i",
+                p,
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                dst,
+                timeout=900,
+            ),
+        )
+    number = r"\d{1,6}(?:\.\d{1,3})?"
+    check(
+        re.fullmatch(number if op == "frame" else number + "-" + number, q),
+        "Use frame 2.5 or clip 2-8, in seconds.",
+    )
+    duration = float(
+        invoke(
+            "ffprobe",
+            *common[2:8],
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            p,
+        )
+    )
+    start = float(q.split("-")[0])
+    check(0 <= start < duration, "Start must be inside the video.")
+    src = [*common, "-ss", str(start), "-i", p]
+    if op == "frame":
+        return publish(
+            "Frame",
+            "png",
+            lambda dst: invoke("ffmpeg", *src, "-frames:v", "1", "-update", "1", dst),
+        )
+    end = float(q.split("-")[1])
+    check(
+        start < end <= duration + 0.001, "End must be after start and within the video."
+    )
+
+    def generate(dst):
+        invoke(
+            "ffmpeg",
+            *src,
+            "-t",
+            str(end - start),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "h264_videotoolbox",
+            "-q:v",
+            "70",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            dst,
+            timeout=900,
+        )
+        length = float(
+            invoke(
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+                dst,
+            )
+        )
+        check(abs(length - (end - start)) < 0.2, "Clip duration did not match.")
+
+    return publish("Clip", "mp4", generate)
+
+
+def export_bubbles(path, items):
+    payload = json.dumps({"path": str(path), "items": items})
+    result = sp.run(
+        [Path(__file__).with_name("Render")],
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=900,
+    )
+    check(
+        result.returncode == 0,
+        result.stdout.strip() or "Video export failed. Check the clip and times.",
+    )
+    saved = Path(result.stdout.strip())
+    check(
+        saved.parent.resolve() == (HOME / "Backstage").resolve()
+        and saved.is_file()
+        and saved.stat().st_size > 0,
+        "Could not verify the exported file.",
+    )
+    return output(f"Exported  ·  {len(items)} bubbles", "~/Backstage/" + saved.name)
+
+
+def run(request):
+    check(
+        0 < len(request) <= 1500 and all(c.isprintable() for c in request),
+        "Enter one line, up to 1500 characters.",
+    )
+    head, *args = [v.strip() for v in request.strip().split("|")]
+    op, _, q = head.partition(" ")
+    op = op.lower()
+    q = q.strip()
+    if op == "demo":
+        check(not q and not args, "Just type demo.")
+        return export_bubbles(
+            Path(__file__).with_name("Start.mp4"),
+            [
+                dict(start=i * 2, end=i * 2 + 2, text=t)
+                for i, t in enumerate(["Ready?", "Set!", "Go!"])
+            ],
+        )
+    if op == "tools":
+        check(not q and not args, "Just type tools.")
+        return tool_check()
+    if op == "find":
+        return text_search(q, args)
+    if op == "json":
+        return json_lookup(q, one(args))
+    if op in ("merge", "pages"):
+        return pdf_job(op, q, args)
+    if op in ("resize", "read"):
+        return image_job(op, q, one(args))
+    if op in ("clip", "frame", "audio"):
+        return media(op, q, one(args))
+    if op in ("web", "docs", "drive", "calendar", "inbox"):
+        check(not args, "Use a single query without pipes.")
+        return mail(None, q.strip()) if op == "inbox" else search(op, q.strip())
+    if op in ("mail", "file"):
+        check(len(args) == 1 and args[0], "Use one | followed by a query or file path.")
+        if op == "mail":
+            return mail(fields(head, ["subject", "date", "from", *PATTERNS]), args[0])
+        keys = fields(
+            head, ["lines", "words", "unique", "bytes", "duration", "width", "height"]
+        )
+        return file_info(keys, local_file(args[0]))
+    if op == "bubbles":
+        check(re.fullmatch(r"[1-9]|1[0-2]", q.strip()), "Choose 1 to 12 bubbles.")
+        n = int(q)
+        check(
+            len(args) == n + 1 and all(args),
+            f"Expected a video path and {n} timed bubbles. Separate each with |.",
+        )
+        p = local_file(args[0])
+        check(p.suffix.lower() in (".mp4", ".mov", ".m4v"), "Use an MP4 or MOV clip.")
+        items = []
+        for index, raw in enumerate(args[1:], 1):
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\s+(.{1,72})", raw)
+            check(m, f"Bubble {index} needs start-end text, for example 0-2 Ready?")
+            start, end = map(float, m.groups()[:2])
+            check(
+                (not items or items[-1]["end"] <= start) and start < end <= 86400,
+                "Use increasing, non-overlapping times in seconds.",
+            )
+            items.append(dict(start=start, end=end, text=m[3]))
+        return export_bubbles(p, items)
+    if op == "prefix":
+        check(
+            re.fullmatch("[a-zA-Z0-9_-]{1,32}", q.strip()) and len(args) == 2,
+            "Use prefix trip- | 4 | ~/Backstage/folder",
+        )
+        check(
+            args[0].isdigit() and 1 <= int(args[0]) <= 100,
+            "Include an expected file count from 1 to 100.",
+        )
+        folder = Path(args[1]).expanduser().resolve()
+        check(
+            folder.is_dir()
+            and (HOME / "Backstage") in folder.parents
+            and not any(s.startswith(".") for s in folder.parts),
+            "Choose a folder inside ~/Backstage.",
+        )
+        files = [p for p in folder.iterdir() if not p.name.startswith(".")]
+        check(
+            len(files) == int(args[0])
+            and all(p.is_file() and not p.is_symlink() for p in files),
+            "Unexpected file count, subfolder or link. Nothing copied.",
+        )
+        check(
+            sum(p.stat().st_size for p in files) <= 500_000_000,
+            "Limit each copy to 500 MB.",
+        )
+        dest = Path(tempfile.mkdtemp(prefix="Copies-", dir=HOME / "Backstage"))
+        try:
+            for f in files:
+                shutil.copyfile(f, dest / (q.strip() + f.name), follow_symlinks=False)
+        except Exception:
+            shutil.rmtree(dest)
+            raise
+        return output(f"Copied {len(files)} files", str(dest))
+    raise Problem("Unknown command. Choose a tool in Help.")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        check(
+            not (HOME / "Backstage").is_symlink(), "Use a real Backstage output folder."
+        )
+        (HOME / "Backstage").mkdir(mode=0o700, exist_ok=True)
+        result = run(sys.stdin.read().strip())
+        result["text"] = result["text"].replace(str(HOME) + "/", "~/")
+        result["title"] = result["title"].replace(str(HOME) + "/", "~/")
+    except Problem as e:
+        result = output("Check request", str(e), False)
+    except urllib.error.HTTPError as e:
+        result = output(
+            "Connection failed", f"HTTP {e.code}. Check service access.", False
+        )
+    except (sp.TimeoutExpired, TimeoutError):
+        result = output("Timed out", "Check the output folder before retrying.", False)
+    except Exception:
+        result = output(
+            "Could not complete",
+            "Check the source file, network or tool access.",
+            False,
+        )
+    print(json.dumps(result, ensure_ascii=False))

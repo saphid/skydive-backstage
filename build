@@ -1,0 +1,43 @@
+#!/bin/zsh
+set -euo pipefail
+cd "$0:A:h"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+[[ "$(uname -m)" == arm64 ]] || { echo "Build on Apple silicon."; exit 1; }
+tools=work/downloads
+./prepare-tools
+stage=$(mktemp -d work/stage.XXXXXXXX)
+app="$stage/Backstage.app/Contents"
+res="$app/Resources"
+bin="$res/bin"
+mkdir -p "$app/MacOS" "$bin" "$res/lib" "$res/Notices"
+swiftc -file-prefix-map "$PWD"=. Main.swift -framework Carbon -o "$app/MacOS/Backstage"
+swiftc -file-prefix-map "$PWD"=. -suppress-warnings Render.swift -o "$res/Render"
+swiftc -file-prefix-map "$PWD"=. ReadText.swift -o "$bin/readtext"
+cp Info.plist "$app/"
+cp worker.py Skydive.txt examples/Start.mp4 "$res/"
+cp tools.lock prepare-tools "$res/Notices/"
+cp "$tools"/ffmpeg-8.1.4/{ffmpeg,ffprobe} "$bin/"
+cp "$tools"/ffmpeg-8.1.4/COPYING.LGPLv2.1 "$res/Notices/FFmpeg.txt"
+cp "$tools"/pdfcpu "$bin/"
+cp "$tools"/LICENSE.txt "$res/Notices/pdfcpu.txt"
+cp "$tools"/ripgrep-*/rg "$bin/"
+cp "$tools"/ripgrep-*/LICENSE-MIT "$res/Notices/ripgrep.txt"
+cp "$tools"/jq-macos-arm64 "$bin/jq"
+cp "$tools"/COPYING "$res/Notices/jq.txt"
+cp "$tools"/python/bin/python3.12 "$bin/python3.12"
+cp "$tools"/python/lib/python3.12/LICENSE.txt "$res/Notices/CPython.txt"
+mkdir -p "$res/lib/python3.12/lib-dynload"
+echo "Extension modules are statically linked into this CPython runtime." > "$res/lib/python3.12/lib-dynload/README.txt"
+lib="$PWD/$res/lib/python312.zip"
+(cd "$tools"/python/lib/python3.12 && /usr/bin/zip -q -r "$lib" . -i '*.py' -x 'site-packages/*' 'ensurepip/*' 'idlelib/*' 'tkinter/*' 'turtledemo/*' 'lib2to3/*')
+chmod 755 "$bin"/*
+for file in "$bin"/* "$res/Render"; do
+    codesign --force --sign - "$file"
+    if otool -L "$file" | tail -n +2 | grep -vE '^[[:space:]]+/(usr/lib|System/Library)/'; then echo "Non-system linkage in $file"; exit 1; fi
+done
+"$bin/python3.12" -ISB -c 'import ssl, urllib.request, xml.etree.ElementTree, subprocess'
+codesign --force --sign - "$stage/Backstage.app"
+codesign --verify --strict --deep "$stage/Backstage.app"
+if [[ -e Backstage.app ]]; then mv Backstage.app "$stage/prior.app.inactive"; fi
+mv "$stage/Backstage.app" .
+du -sh Backstage.app
