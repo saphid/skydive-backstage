@@ -3,7 +3,6 @@
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
@@ -13,6 +12,9 @@ import tempfile
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
+from pathlib import Path
 
 HOME = Path.home()
 TOOLBIN = Path(__file__).resolve().parent / "bin"
@@ -39,9 +41,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise Problem("Service redirected. No data forwarded.")
 
 
-def fetch(req, session=None):
+def fetch(req, session=None, *, timeout=15):
     with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
-        req, timeout=15
+        req, timeout=timeout
     ) as response:
         if session is not None and response.headers.get("Mcp-Session-Id"):
             session["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
@@ -183,32 +185,321 @@ def listings(title, rows):
     return output(title + "  ·  " + str(len(rows)) + " shown", "\n\n".join(rows))
 
 
+# These are publisher boundaries, never article IDs or answers. Only the fixed
+# search providers are contacted. A search result is data, never a request.
+HELP_SITES = {
+    "youtube": "support.google.com/youtube",
+    "gmail": "support.google.com/mail",
+    "chrome": "support.google.com/chrome",
+    "android": "support.google.com/android",
+    "drive": "support.google.com/drive",
+    "reddit": "support.reddithelp.com",
+    "apple": "support.apple.com",
+    "microsoft": "support.microsoft.com",
+    "github": "docs.github.com",
+    "firefox": "support.mozilla.org",
+}
+STOP_WORDS = set(
+    "a an and the to for on of in is how i do my with or official help support page pages guide guides".split()
+)
+
+
+def words(text):
+    tokens = set(re.findall(r"[^\W_]+", text.casefold())) - STOP_WORDS
+    return {
+        t[:-1]
+        if len(t) >= 5 and t.endswith("s") and not t.endswith(("ss", "os"))
+        else t
+        for t in tokens
+    }
+
+
+def check_public(q):
+    check(
+        not re.search(
+            r"(?:^|\s)(?:~/|/|file:|(?:https?://)?(?:localhost|127\.0\.0\.1)\b)|\S+@\S+|(?:token|password|api[_-]?key)\s*[:=]",
+            q,
+            re.I,
+        ),
+        "Use public search terms only. For local files, use peek or find.",
+    )
+
+
+def help_query(q):
+    check_public(q)
+    tokens = re.findall(r"[^\W_]+", q)
+    publishers = {k.casefold() for k in tokens} & HELP_SITES.keys()
+    check(
+        len(publishers) == 1,
+        "Start each topic with one publisher: " + ", ".join(HELP_SITES),
+    )
+    key = publishers.pop()
+    topic = " ".join(k for k in tokens if k.casefold() not in STOP_WORDS | {key})
+    check(topic, "Include a help topic after the publisher.")
+    return key, topic
+
+
+class SearchLinks(HTMLParser):
+    def __init__(self, source="duckduckgo"):
+        super().__init__()
+        self.source = source
+        self.rows = []
+        self.target = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            a = dict(attrs)
+            href = a.get("href") or ""
+            classes = (a.get("class") or "").split()
+            self.target = None
+            if self.source == "google" and re.match(
+                r"^/[a-z]+/(?:answer|topic)/[0-9]+", href
+            ):
+                self.target = "https://support.google.com" + href
+            elif (
+                self.source == "github"
+                and "search-result-link" in classes
+                and href.startswith("/en/")
+            ):
+                self.target = "https://docs.github.com" + href
+            elif self.source == "duckduckgo" and "result-link" in classes:
+                self.target = href
+            self.label = []
+
+    def handle_data(self, data):
+        if self.target:
+            self.label.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.target:
+            url = self.target
+            if url.startswith(("//duckduckgo.com/l/?", "https://duckduckgo.com/l/?")):
+                url = urllib.parse.parse_qs(url.partition("?")[2]).get("uddg", [""])[0]
+            self.rows.append(("".join(self.label), url, ""))
+            self.target = None
+
+
+def web_fetch(base, params):
+    req = urllib.request.Request(
+        base + "?" + urllib.parse.urlencode(params),
+        headers={"User-Agent": "Backstage-Mac"},
+    )
+    return fetch(req, timeout=5)
+
+
+def bing(q):
+    feed = ET.fromstring(
+        web_fetch(
+            "https://www.bing.com/search",
+            {"q": q, "format": "rss", "setlang": "en", "cc": "AU"},
+        )
+    )
+    return [
+        (
+            x.findtext("title") or "",
+            x.findtext("link") or "",
+            x.findtext("description") or "",
+        )
+        for x in feed.findall("./channel/item")[:20]
+    ]
+
+
+def google_directory(site, topic):
+    """Read public Help navigation only. Never visit an arbitrary result URL."""
+    product = site.split("/")[1]
+    wanted = words(topic)
+    root = f"https://support.google.com/{product}/"
+
+    def page(section):
+        parser = SearchLinks("google")
+        parser.feed(web_fetch(root + section, {"hl": "en"}))
+        return parser.rows
+
+    rows = page("")
+    topics = {}
+    for title, url, _ in rows:
+        match = re.fullmatch(
+            rf"https://support\.google\.com/{product}/topic/([0-9]+)(?:\?.*)?", url
+        )
+        if match:
+            label = words(title)
+            hits = len(label & wanted)
+            if hits:
+                topics["topic/" + match[1]] = hits / len(label)
+    if not any(
+        wanted <= words(title) and article_url(url, site) for title, url, _ in rows
+    ):
+        for section in sorted(topics, key=topics.get, reverse=True)[:2]:
+            rows.extend(page(section))
+            if any(
+                wanted <= words(title) and article_url(url, site)
+                for title, url, _ in rows
+            ):
+                break
+    return rows
+
+
+def publisher_rows(key, topic):
+    if key == "github":
+        parser = SearchLinks("github")
+        parser.feed(web_fetch("https://docs.github.com/en/search", {"query": topic}))
+        return parser.rows
+    if key == "reddit":
+        data = json.loads(
+            web_fetch(
+                "https://support.reddithelp.com/api/v2/help_center/articles/search.json",
+                {"query": topic, "locale": "en-us"},
+            )
+        )
+        return [(x["title"], x["html_url"], "") for x in data["results"][:20]]
+    parser = SearchLinks()
+    parser.feed(
+        web_fetch(
+            "https://lite.duckduckgo.com/lite/",
+            {"q": f"site:{HELP_SITES[key]} {topic}"},
+        )
+    )
+    return parser.rows
+
+
+def article_url(url, site):
+    # Rebuild from a known host and a plain article path. Drop language,
+    # tracking and redirect parameters. Never accept community threads.
+    host, _, product = site.partition("/")
+    if not isinstance(url, str) or not url.startswith("https://" + host + "/"):
+        return None
+    path = urllib.parse.urlsplit(url).path
+    if (
+        not re.fullmatch(r"/[a-zA-Z0-9_./~-]{1,350}", path)
+        or ".." in path
+        or "//" in path
+    ):
+        return None
+    if product and not re.fullmatch(f"/{product}/answer/[0-9]+", path):
+        return None
+    if host == "support.reddithelp.com" and not re.fullmatch(
+        r"/hc/en-us/articles/[0-9]+(?:-[\w-]+)?", path
+    ):
+        return None
+    if len(path.strip("/")) < 4:
+        return None
+    return "https://" + host + path
+
+
+def rank_results(rows, query, site=None):
+    wanted = words(query)
+    best = {}
+    for title, url, description in rows:
+        if site:
+            url = article_url(url, site)
+        if (
+            not url
+            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[^\s<>]*", url)
+            or len(url) > 500
+        ):
+            continue
+        primary = words(title + " " + urllib.parse.unquote(url))
+        hits = len(wanted & primary)
+        coverage = len(wanted & (primary | words(description)))
+        product = wanted - {"download", "mac", "macos", "windows", "linux"}
+        if "download" in wanted and product and not (product & primary):
+            continue
+        if site and hits * 3 < len(wanted) * 2:
+            continue
+        if wanted and (not hits or coverage * 2 < len(wanted)):
+            continue
+        score = hits * 3 + coverage
+        if not site and "download" in wanted:
+            domain = urllib.parse.urlsplit(url).hostname or ""
+            if "." in domain and any(
+                len(term) >= 3 and domain.split(".")[-2].startswith(term)
+                for term in product
+            ):
+                score += 5
+        if url not in best or score > best[url][0]:
+            best[url] = (score, clean(title, 100), url, clean(description, 140))
+    return sorted(best.values(), key=lambda row: -row[0])
+
+
+def official(spec):
+    key, topic = spec
+    site = HELP_SITES[key]
+    providers = [lambda: publisher_rows(key, topic)]
+    if site.startswith("support.google.com/"):
+        providers.append(lambda: google_directory(site, topic))
+    providers.append(lambda: bing(f"site:{site} {topic}"))
+    best = []
+    for get in providers:
+        try:
+            rows = rank_results(get(), topic, site)
+            if rows and (not best or rows[0][0] > best[0][0]):
+                best = rows
+                if best[0][0] >= 4 * len(words(topic)):
+                    break
+        except (OSError, ValueError, KeyError, TypeError, ET.ParseError, Problem):
+            continue
+    return best
+
+
+def links(parts):
+    check(
+        1 <= len(parts) <= 4 and all(0 < len(p) <= 160 for p in parts),
+        "Use links publisher topic | publisher topic (up to four).",
+    )
+    specs = [help_query(p) for p in parts]
+    with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+        groups = list(pool.map(official, specs))
+    notes = []
+    complete = True
+    for (key, topic), rows in zip(specs, groups):
+        if (
+            not rows
+            or rows[0][0] < 4 * len(words(topic))
+            or (len(rows) > 1 and rows[0][0] == rows[1][0])
+        ):
+            complete = False
+            notes.append(f"{key}: no unique close match. Try web {key} help {topic}")
+        else:
+            notes.append(rows[0][2])
+    if not complete:
+        return output("Check help links", "\n".join(notes), False)
+    return output(
+        "Official help  ·  " + " + ".join(k for k, _ in specs), "\n".join(notes)
+    )
+
+
+def web_search(q):
+    check_public(q)
+    tokens = set(re.findall(r"[^\W_]+", q.casefold()))
+    if tokens & {"help", "support"} and len(tokens & HELP_SITES.keys()) == 1:
+        spec = help_query(q)
+        rows = official(spec)
+        return listings(
+            HELP_SITES[spec[0]], [title + "\n" + url for _, title, url, _ in rows[:4]]
+        )
+    # RSS sometimes returns a completely unrelated topic for a longer
+    # download query. Retry once using just the product, then rank against
+    # the original request. Prefer a domain starting with the product name.
+    rows = rank_results(bing(q), q)
+    if not rows and "download" in words(q):
+        product = " ".join(
+            t
+            for t in q.split()
+            if t.casefold()
+            not in STOP_WORDS
+            | {"download", "downloads", "mac", "macos", "windows", "linux"}
+        )
+        if product and product != q:
+            rows = rank_results(bing(product), q)
+    return listings(
+        "Bing RSS", [f"{title}\n{desc}\n{url}" for _, title, url, desc in rows[:4]]
+    )
+
+
 def search(op, q):
     check(0 < len(q) <= 400, "Include a short search query.")
     if op == "web":
-        url = "https://www.bing.com/search?" + urllib.parse.urlencode(
-            {"q": q, "format": "rss", "setlang": "en", "cc": "AU"}
-        )
-        feed = ET.fromstring(fetch(urllib.request.Request(url)))
-        rows = feed.findall("./channel/item")[:4]
-        terms = set(re.findall(r"[a-z0-9]{3,}", q.lower()))
-        relevant = lambda row: any(
-            t in (" ".join(row.itertext())).lower() for t in terms
-        )
-        if terms and rows:
-            rows = [x for x in rows if relevant(x)]
-            check(rows, "No close Bing RSS matches. Try different terms.")
-        return listings(
-            "Bing RSS",
-            [
-                clean(x.findtext("title"), 90)
-                + "\n"
-                + clean(x.findtext("description"), 140)
-                + "\n"
-                + clean(x.findtext("link"), 360)
-                for x in rows
-            ],
-        )
+        return web_search(q)
     if op == "docs":
         rows = remote("docs", query=q, limit=4)["hits"]
         return listings(
@@ -471,6 +762,85 @@ def one(args):
     return local_file(args[0])
 
 
+TEXT_TYPES = {
+    ".txt",
+    ".md",
+    ".csv",
+    ".log",
+    ".json",
+    ".tsv",
+    ".html",
+    ".xml",
+    ".py",
+    ".swift",
+    ".js",
+    ".ts",
+    ".yaml",
+    ".yml",
+    ".rtf",
+}
+IMAGES = {".png", ".jpg", ".jpeg", ".heic", ".tiff", ".tif", ".webp"}
+VIDEOS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
+
+
+def preview_file(p, limit):
+    kind = p.suffix.lower()
+    if kind in TEXT_TYPES:
+        with p.open("rb") as f:
+            data = f.read(4 * limit + 1)
+        check(b"\0" not in data, "Binary text file.")
+        text = data.decode("utf-8-sig", "replace")
+        if kind == ".json" and len(data) <= 4 * limit:
+            try:
+                text = json.dumps(
+                    json.loads(text), ensure_ascii=False, separators=(", ", ": ")
+                )
+            except (ValueError, RecursionError):
+                pass
+    elif kind in VIDEOS:
+        text = file_info(["width", "height", "duration"], p)["text"]
+    elif kind in IMAGES or kind == ".pdf":
+        text = image_job("read", "1", p)["text"]
+        if kind == ".pdf":
+            text = "Page 1\n" + text
+    else:
+        raise Problem("Unsupported preview type.")
+    return text.strip() if len(text) <= limit else text[:limit] + "… [preview]"
+
+
+def peek(raw):
+    source = local_path(raw)
+    check(source.parent != HOME, "Choose a specific project subfolder or a file.")
+    if source.is_dir():
+        files = []
+        for p in source.iterdir():
+            if p.name.startswith(".") or p.is_symlink() or not p.is_file():
+                continue
+            files.append(p)
+            check(
+                len(files) <= 6,
+                "More than six files. Use peek on a file, or find phrase | folder.",
+            )
+        files.sort(key=lambda p: p.name.casefold())
+    else:
+        files = [local_file(raw)]
+    check(files, "No visible files here.")
+    rows = []
+    errors = 0
+    for p in files:
+        try:
+            body = preview_file(p, min(2800, 4800 // len(files)))
+        except (Problem, OSError, sp.SubprocessError, ValueError, KeyError):
+            errors += 1
+            body = "[No preview available]"
+        rows.append(f"{p.name}  ·  {p.stat().st_size:,} bytes\n{body}")
+    return output(
+        f"Local preview  ·  {len(files) - errors} of {len(files)}",
+        "\n\n".join(rows),
+        errors == 0,
+    )
+
+
 def text_search(term, args):
     check(
         len(args) == 1 and args[0] and 0 < len(term) <= 200,
@@ -506,23 +876,7 @@ def text_search(term, args):
                 p = Path(folder) / name
                 if name.startswith(".") or p.is_symlink() or not p.is_file():
                     continue
-                if p.suffix.lower() in {
-                    ".txt",
-                    ".md",
-                    ".csv",
-                    ".log",
-                    ".json",
-                    ".tsv",
-                    ".html",
-                    ".xml",
-                    ".py",
-                    ".swift",
-                    ".js",
-                    ".ts",
-                    ".yaml",
-                    ".yml",
-                    ".rtf",
-                }:
+                if p.suffix.lower() in TEXT_TYPES:
                     files.append(p)
                     check(
                         len(files) <= 200,
@@ -555,9 +909,18 @@ def json_lookup(selector, p):
         or re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*", selector),
         "Use json keys or a dotted path like json orders.0.total",
     )
-    path = [int(k) if k.isdigit() else k for k in selector.split(".")]
+    path = selector.split(".")
     # Keep filters constant. Only pass the parsed field names and indices as data.
-    query = "keys" if selector == "keys" else "getpath($p)"
+    # Keys such as a link speed ("512000") are strings in objects, even
+    # if they look like array offsets. Let jq inspect the parent container.
+    query = (
+        "keys"
+        if selector == "keys"
+        else (
+            'reduce $p[] as $key (. ; if type == "array" and ($key|test("^[0-9]+$")) '
+            "then .[$key|tonumber] else .[$key] end)"
+        )
+    )
     raw = invoke("jq", "-c", "--argjson", "p", json.dumps(path), query, p)
     check(raw and raw != "null", "No value at this path.")
     return output("JSON  ·  " + selector, clean(raw, 2000))
@@ -612,9 +975,7 @@ def pdf_job(op, q, args):
 def image_job(op, q, p):
     is_pdf = p.suffix.lower() == ".pdf"
     check(
-        (op == "read" and is_pdf)
-        or p.suffix.lower()
-        in (".png", ".jpg", ".jpeg", ".heic", ".tiff", ".tif", ".webp"),
+        (op == "read" and is_pdf) or p.suffix.lower() in IMAGES,
         "Choose a PNG, JPEG, HEIC, TIFF or WebP image, or use read with a PDF.",
     )
     if op == "read":
@@ -650,7 +1011,7 @@ def image_job(op, q, p):
 
 def media(op, q, p):
     check(
-        p.suffix.lower() in (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"),
+        p.suffix.lower() in VIDEOS,
         "Choose a local video file.",
     )
     common = [
@@ -776,6 +1137,50 @@ def export_bubbles(path, items):
     return output(f"Exported  ·  {len(items)} bubbles", "~/Backstage/" + saved.name)
 
 
+def github_release(repo, suffix):
+    """Produce a pasteable Markdown download block from public release metadata."""
+    check(
+        re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", repo
+        )
+        and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", suffix),
+        "Use release owner/repo | .zip or specify a longer filename ending.",
+    )
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/releases/latest",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Backstage-Mac",
+        },
+    )
+    data = json.loads(fetch(req))
+    matches = [
+        asset
+        for asset in data["assets"]
+        if asset["name"].lower().endswith(suffix.lower())
+        and asset.get("state") == "uploaded"
+    ]
+    check(matches, "No published asset with that filename ending.")
+    check(len(matches) == 1, "Several files match. Specify a longer filename ending.")
+    asset = matches[0]
+    name, tag, digest = asset["name"], data["tag_name"], asset.get("digest") or ""
+    check(
+        re.fullmatch(r"[a-fA-F0-9]{64}", digest.removeprefix("sha256:"))
+        and digest.startswith("sha256:"),
+        "GitHub did not provide a SHA-256 checksum.",
+    )
+    check(
+        re.fullmatch(r"[A-Za-z0-9_.+-]+", name)
+        and re.fullmatch(r"[A-Za-z0-9_.+-]+", tag),
+        "Unsupported filename or tag for Markdown.",
+    )
+    url = asset["browser_download_url"]
+    expected = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+    check(url.lower() == expected.lower(), "Unexpected release download URL.")
+    text = f"[{name}]({url})\n\nSHA-256 " + chr(96) + digest[7:] + chr(96)
+    return output(f"GitHub  ·  {tag}  ·  {asset['size']:,} bytes", text)
+
+
 def run(request):
     check(
         0 < len(request) <= 1500 and all(c.isprintable() for c in request),
@@ -785,6 +1190,17 @@ def run(request):
     op, _, q = head.partition(" ")
     op = op.lower()
     q = q.strip()
+    if op == "peek":
+        check(
+            bool(q) and not args,
+            "Use peek ~/Movies/project or peek ~/Movies/report.txt",
+        )
+        return peek(q)
+    if op == "links":
+        return links([q, *args])
+    if op == "release":
+        check(len(args) == 1, "Use release owner/repo | .zip")
+        return github_release(q, args[0])
     if op == "demo":
         check(not q and not args, "Just type demo.")
         return export_bubbles(

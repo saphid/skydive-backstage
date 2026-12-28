@@ -9,12 +9,37 @@ func fail(_ reason: String) -> Never {
 }
 
 func recognise(_ image: CGImage) throws -> String {
+  if image.height <= 3 * image.width { return try recogniseRegion(image, nil) }
+  // Keep small type legible on full-page phone captures. Overlap neighbouring
+  // crops, but let only one crop own a given line by its vertical midpoint.
+  var sections = [String]()
+  let stride = max(640, min(1300, 2 * image.width))
+  for start in Swift.stride(from: 0, to: image.height, by: stride) {
+    let end = min(image.height, start + stride)
+    let top = max(0, start - 100)
+    let bottom = min(image.height, end + 100)
+    guard
+      let crop = image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: bottom - top))
+    else {
+      fail("Could not crop the long image.")
+    }
+    let part = try recogniseRegion(crop, (start - top)..<(end - top))
+    if !part.isEmpty { sections.append(part) }
+  }
+  return sections.joined(separator: "\n")
+}
+
+func recogniseRegion(_ image: CGImage, _ rows: Range<Int>?) throws -> String {
   let request = VNRecognizeTextRequest()
   request.recognitionLevel = .accurate
   request.usesLanguageCorrection = true
   try VNImageRequestHandler(cgImage: image).perform([request])
-  return request.results?.compactMap { $0.topCandidates(1).first?.string }
-    .joined(separator: "\n") ?? ""
+  return request.results?.compactMap { line -> String? in
+    let midpoint = Int((1 - line.boundingBox.midY) * CGFloat(image.height))
+    guard rows?.contains(midpoint) ?? true else { return nil }
+    return line.topCandidates(1).first?.string
+  }
+  .joined(separator: "\n") ?? ""
 }
 
 if CommandLine.arguments.dropFirst().first == "--version" {
@@ -45,7 +70,7 @@ do {
       [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: 3500,
+        kCGImageSourceThumbnailMaxPixelSize: 5200,
       ] as CFDictionary
     guard number == 1, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
       let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options)

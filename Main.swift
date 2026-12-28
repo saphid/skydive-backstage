@@ -16,8 +16,11 @@ let commands = """
   frame 1.5 | ~/Movies/clip.mp4
   audio | ~/Movies/clip.mp4
 
-  SEARCH     /     web uses Bing RSS
-  web search terms
+  SEARCH     /     public queries only
+  links Gmail schedule emails | Reddit change username
+  web search terms   ·   web Gmail help filters
+  peek ~/Movies/Project    ·    one file or up to six
+  release owner/repo | .zip    ·    public GitHub release
 
   OPTIONAL EXECUTOR    /    requires your own connection
   docs OpenAI topic
@@ -60,6 +63,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   let scroll = NSScrollView()
   let arrow = NSButton()
   let hideRun = NSButton()
+  let copyResult = NSButton()
   let help = NSButton()
   var tray: NSStatusItem!
   var keyRef: EventHotKeyRef?
@@ -145,7 +149,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     input.usesSingleLineMode = true
     input.lineBreakMode = .byClipping
     input.cell?.isScrollable = true
-    input.placeholderString = "Type demo to try a video, or help for all commands"
+    input.placeholderString = "Try links Reddit change username, or type help"
     input.target = self
     input.action = #selector(run)
     input.setAccessibilityLabel("Command")
@@ -162,6 +166,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     button(hideRun, "Run & hide   ⌘↩", #selector(background))
     hideRun.contentTintColor = mint
     place(hideRun, 450, 117, 140, 30)
+    button(copyResult, "Copy & hide   ⇧⌘C", #selector(copyAndHide))
+    copyResult.contentTintColor = mint
+    place(copyResult, 430, 117, 160, 30)
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     place(title, 20, 164, 490, 23)
     result.isEditable = false
@@ -199,6 +206,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     NSApp.mainMenu = menu
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
       guard let self = self, self.panel.isKeyWindow else { return e }
+      if e.keyCode == 8
+        && e.modifierFlags.intersection([.command, .shift, .control, .option]) == [
+          .command, .shift,
+        ] && !self.copyResult.isHidden
+      {
+        self.copyAndHide()
+        return nil
+      }
       if e.keyCode == 53 {
         self.hide()
         return nil
@@ -324,7 +339,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       "inbox": "inbox from:example.org    ·    Up to five results",
       "calendar": "calendar today, tomorrow or YYYY-MM-DD", "drive": "drive search terms",
       "docs": "docs OpenAI topic",
-      "web": "Public query   ·   Bing RSS",
+      "release": "release owner/repo | filename ending   ·   GitHub",
+      "web": "Public search    ·    add publisher + help for official articles",
+      "links": "Public help links    ·    links Gmail schedule emails | Reddit change username",
+      "peek": "Local text, OCR or video details    ·    peek ~/Movies/Project",
     ]
     hint.stringValue =
       busy
@@ -348,11 +366,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
     let top = panel.frame.maxY
     panel.setFrame(
       NSRect(x: panel.frame.minX, y: top - height, width: 610, height: height), display: true)
+    let canCopy = !helping && !busy && latest?.ok == true
+    hideRun.isHidden = canCopy
+    copyResult.isHidden = !canCopy
     title.isHidden = extra == nil
     scroll.isHidden = extra == nil
     scroll.frame = NSRect(x: 20, y: 16, width: 570, height: content)
     result.frame.size.width = scroll.contentSize.width
     help.title = helping ? "Done" : "Commands"
+  }
+  @objc func copyAndHide() {
+    guard !busy, !helping, let value = latest, value.ok else { return }
+    let board = NSPasteboard.general
+    board.clearContents()
+    if board.setString(value.text, forType: .string) {
+      hide()
+    } else {
+      hint.stringValue = "Could not copy. Select the result to copy it manually."
+    }
   }
   @objc func background() { submit(true) }
   @objc func run() { submit(false) }

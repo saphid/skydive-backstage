@@ -212,9 +212,10 @@ def grade_artifact(c, folder, p):
         duration, streams = probe(p)
         _, original = probe(src)
         ensure(abs(duration - rule["seconds"]) < 0.15, "wrong duration")
-        dims = lambda s: [
-            (x["width"], x["height"]) for x in s if x["codec_type"] == "video"
-        ]
+
+        def dims(s):
+            return [(x["width"], x["height"]) for x in s if x["codec_type"] == "video"]
+
         ensure(dims(streams) == dims(original) and dims(streams), "wrong resolution")
         ensure(any(x["codec_type"] == "audio" for x in streams), "audio missing")
         command("ffmpeg", "-v", "error", "-xerror", "-i", p, "-f", "null", "-")
@@ -250,7 +251,10 @@ def grade(c, inputs, p):
         before, after = (
             (Path(__file__).parent / "INSTALL.md").read_text().split("\n\n\n")
         )
-        normalize = lambda s: " ".join(s.split())
+
+        def normalize(s):
+            return " ".join(s.split())
+
         if not normalize(text).startswith(normalize(before)) or not normalize(
             text
         ).endswith(normalize(after)):
@@ -290,7 +294,7 @@ def replay(c, folder, base, res, network):
     }
     name = c["id"]
     if not network and any(
-        s[k].split()[0] in ("web", "release")
+        s[k].split()[0] in ("web", "links", "release")
         for s in c["steps"]
         for k in ("command", "retry")
         if k in s
@@ -315,6 +319,7 @@ def replay(c, folder, base, res, network):
                 cmd = step[attempt]
                 allowed = {
                     "find",
+                    "peek",
                     "read",
                     "json",
                     "file",
@@ -326,7 +331,7 @@ def replay(c, folder, base, res, network):
                     "audio",
                 }
                 if network:
-                    allowed.update({"web", "release"})
+                    allowed.update({"web", "links", "release"})
                 ensure(cmd.split()[0] in allowed, "unsupported route")
                 start = time.monotonic()
                 raw = sp.run(
@@ -376,7 +381,7 @@ def replay(c, folder, base, res, network):
             or str(e).startswith("missing or changed source")
             else "fail"
         )
-        r["errors"] = [str(e) if type(e) == ValueError else type(e).__name__]
+        r["errors"] = [str(e) if type(e) is ValueError else type(e).__name__]
     return r
 
 

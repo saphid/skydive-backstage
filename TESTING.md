@@ -6,7 +6,9 @@ Use the bundled demo or copies of the [sample files](examples). Test one thing a
 
 | Try | Look for |
 |---|---|
-| Follow the [TextEdit walkthrough](README.md#try-it-in-textedit) in a blank document. | After saving, reopen the document. Check the three links against the publishers’ sites. Did a browser or another app interrupt? |
+| Follow the [TextEdit walkthrough](README.md#try-it-in-textedit) in a blank document. | After saving, reopen the document. Check both article links against the publishers’ sites. Did a browser or another app interrupt? |
+| Try a two-topic help search, then change one topic to something ambiguous. | Check that the first result stays in order and an incomplete batch cannot be copied as a success. |
+| With Wi-Fi off, preview a project folder with a PDF, text and video. | Check the first page, filenames, sizes and duration. Try a seventh file to check the limit. |
 | Try a search that returns irrelevant matches. | Does Skydive rephrase the query, ask you for help or include a bad result? Record the wording before and after. |
 | Try a different set of apps and include one with an ambiguous name. | The saved list should match your request and contain publisher URLs. Verify the answers without downloading anything. |
 | Open a fresh copy and run `tools`, then `demo` with Wi-Fi off. | The six-second MP4 has Ready?, Set! and Go! in order, two seconds each. |

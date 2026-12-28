@@ -50,7 +50,7 @@
     "why": "The actual v1.2.0 install guide needs the direct ZIP link and a digest that matches the file. The answer was calculated from the downloaded archive.",
     "source": "https://github.com/saphid/skydive-backstage/releases/download/v1.2.0/Backstage-Apple-Silicon.zip",
     "task": "Insert a Markdown link labelled with the ZIP filename, followed by the full SHA-256 on its own line, in the Download section. Preserve the rest of INSTALL.md.",
-    "baseline": "Use the release page already open in Chrome, then save in VS Code.",
+    "baseline": "Start in the installation guide with the browser closed. Find the latest release and asset checksum, then save the guide.",
     "inputs": {},
     "steps": [
       {
@@ -103,6 +103,33 @@
       ],
       "reject": [],
       "urls": null
+    },
+    "artifact": null,
+    "screen_ok": true
+  },
+  {
+    "id": "shorts-batch",
+    "title": "Check both support links in one request",
+    "why": "The same published guide needs both canonical sources together. Verify that the batch preserves their order, with no extra commentary or tracking parameters.",
+    "source": "https://quitshorts.com",
+    "task": "Find the official YouTube Shorts feed limit and Reddit autoplay help articles. Save just those canonical links in that order, one per line.",
+    "baseline": "Start in a blank document with the browser closed. Find both publisher pages and paste their addresses.",
+    "inputs": {},
+    "steps": [
+      {
+        "command": "links YouTube Shorts feed limit | Reddit autoplay",
+        "expect": [
+          "^https://support\\.google\\.com/youtube/answer/16671528\nhttps://support\\.reddithelp\\.com/hc/en-us/articles/38312409545492-Accessibility-Guides-Reduce-Motion-Autoplay$"
+        ]
+      }
+    ],
+    "answer": {
+      "require": [],
+      "reject": [],
+      "urls": [
+        "https://support.google.com/youtube/answer/16671528",
+        "https://support.reddithelp.com/hc/en-us/articles/38312409545492-Accessibility-Guides-Reduce-Motion-Autoplay"
+      ]
     },
     "artifact": null,
     "screen_ok": true

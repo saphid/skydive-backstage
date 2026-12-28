@@ -64,6 +64,17 @@ class Evaluation(unittest.TestCase):
                 bench.compare(first, record(k, status))[self.case["id"]], meaning
             )
 
+    def test_links_are_never_dispatched_offline(self):
+        case = dict(
+            self.case,
+            steps=[
+                {"command": "links Reddit change username", "expect": ["reddithelp"]}
+            ],
+        )
+        self.assertEqual(
+            bench.replay(case, None, None, None, False)["status"], "offline"
+        )
+
     def test_changed_source(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

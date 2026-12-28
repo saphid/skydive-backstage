@@ -1,13 +1,12 @@
 """Mac integration checks. Run the packaged worker in a disposable home with no PATH tools."""
 
-from pathlib import Path
 import json
-import os
 import shutil
 import subprocess as sp
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 root = Path(__file__).resolve().parent
 installed = Path(sys.argv[1]).resolve()
@@ -78,6 +77,10 @@ def exercise(home):
     (data / "orders.json").write_text('{"orders":[{"total":127.55}]}')
     (data / "notes.txt").write_text("North\nRed Kite 42\nWest\n")
     assert run("json orders.0.total | ~/Backstage/data set/orders.json") == "127.55"
+    (data / "rates.json").write_text('{"rates":[{"512000":12.5}]}')
+    run("json rates.0.512000 | ~/Backstage/data set/rates.json", "12.5")
+    preview = run("peek ~/Backstage/data set", "Red Kite 42")
+    assert "orders.json" in preview and "127.55" in preview
     run("json keys | ~/Backstage/data set/orders.json", "orders")
     run("json .|system | ~/Backstage/data set/orders.json", success=False)
     run("find red kite | ~/Backstage/data set", "notes.txt:2:Red Kite 42")
@@ -87,6 +90,7 @@ def exercise(home):
     for letter in "AB":
         make_pdf(folder / (letter + ".pdf"), "Report " + letter)
     combo = run("merge 2 | ~/Backstage/B.pdf | ~/Backstage/A.pdf")
+    run("peek " + combo, "Report B")
     run("read 1 | " + combo, "Report B")
     run("read 2 | " + combo, "Report A")
     single = run("pages 2 | " + combo)
@@ -120,6 +124,8 @@ def exercise(home):
     source = folder / "Source.mp4"
     shutil.copy(root / "examples/Start.mp4", source)
     run("file 3 width,height,duration | " + str(source), "960")
+    summary = run("peek ~/Backstage/Source.mp4", "960")
+    assert "duration" in summary and "540" in summary
     photo = run("frame 1.5 | " + str(source))
     assert Path(photo).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     musicless = run("audio | " + str(source))

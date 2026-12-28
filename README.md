@@ -4,22 +4,19 @@ Skydive can look something up without covering your work with a browser or Finde
 
 [**Download for Apple silicon**](https://github.com/saphid/skydive-backstage/releases/latest) · [Skydive instructions](Skydive.txt) · [Try the tests](TESTING.md)
 
+The search and preview commands below are in the development build. The published 1.2 release predates them. [Build from source](#build-from-source) to try the changes.
+
 ## Try it in TextEdit
 
-1. Unzip the release, move **Backstage.app** to Applications and launch it. The app targets macOS 14 or newer on Apple silicon. It is ad hoc signed and has not been notarized by Apple. macOS may ask you to approve it. You can also [build from source](#build-from-source).
-2. Add [Skydive.txt](Skydive.txt) to your existing Skydive custom instructions in ChatGPT settings. Keep Backstage running. Skydive has its own availability and system requirements.
-3. Open a blank document in Apple TextEdit and save it as **New Mac apps.rtf**. Leave it in front.
-4. Give Skydive the request below. No special forms or sample data are needed.
+1. Launch Backstage on an Apple silicon Mac with macOS 14 or newer. The build is ad hoc signed and has not been notarized by Apple. macOS may ask you to approve it.
+2. Add [Skydive.txt](Skydive.txt) to your Skydive custom instructions in ChatGPT settings. Replace any previous Backstage instructions. Keep the app running.
+3. Save a blank TextEdit document as **Support links.txt**. Leave the source pages closed. Give Skydive this request.
 
-> Find the official Mac download pages for OBS Studio, HandBrake and VLC. Press Control+Option+B for each Backstage web search. Check the panel before typing. After each search put the name and link in TextEdit, one per line. Save. No browser, Spotlight or downloads. Stop for any dialog.
+> Find the official help pages for the YouTube Shorts feed limit and Reddit autoplay. Save both canonical links in the open document, one per line.
 
-In our run the first search for OBS returned a clothing shop. Skydive shortened the query to `OBS Studio download` and tried again. It saved these three links without opening a browser.
+To try it yourself, press **Control + Option + B**, type `links YouTube Shorts feed limit | Reddit autoplay` and press Return. Check the domains in the result. Press **Shift + Command + C** to copy the links and return to your document, then paste. Backstage only offers Copy & hide for a successful result. If two articles tie or a topic is missing, inspect the candidates with `web Reddit help autoplay` or check the publisher's site.
 
-- [OBS Studio](https://obsproject.com/download)
-- [HandBrake](https://handbrake.fr/downloads.php)
-- [VLC](https://www.videolan.org/vlc/)
-
-To try it by hand, press **Control + Option + B**, type `web OBS Studio download` and press Return. Queries go to Bing RSS and results vary. Verify the publisher and domain before downloading anything.
+For local work, try `peek ~/Movies/Project` on a small project folder. It shows the visible filenames and sizes, text previews, text from images or the first PDF page, and video dimensions and durations. Use `find invoice | ~/Movies/Project` for a literal match across text files.
 
 ![Backstage showing a value looked up in a sample JSON file](assets/panel.png)
 
@@ -41,7 +38,12 @@ Type `tools` to check the installation or `help` for examples. Replace the paths
 | Find literal text or count lines | `find exact phrase \| ~/Documents/Notes` · `file 2 lines,unique \| ~/Downloads/events.txt` |
 | Inspect JSON | `json keys \| ~/Downloads/orders.json` · `json orders.0.total \| ~/Downloads/orders.json` |
 | Make prefixed copies of four files | `prefix trip- \| 4 \| ~/Backstage/Picks` |
-| Search the public web | `web Sydney Opera House` |
+| Preview a file or project folder | `peek ~/Movies/Project` |
+| Search the public web | `web Sydney Opera House` · `web Gmail help filters` |
+| Get up to four official help links in order | `links YouTube Shorts feed limit \| Reddit autoplay` |
+| Get a Markdown link and SHA-256 from the latest public GitHub release | `release owner/repo \| .zip` |
+
+The help search recognises YouTube, Gmail, Chrome, Android, Drive, Reddit, Apple, Microsoft, GitHub and Firefox. Give each topic one publisher. Search results vary by provider and availability. The app checks the publisher domain, ranks article titles and paths and strips tracking parameters. It does not fetch the articles or guarantee their contents. A public release lookup needs a unique filename suffix and a SHA-256 published by GitHub. Verify downloads independently.
 
 Try [orders.json](examples/orders.json) or the [original sample clip](examples/Start.mp4). The number before a field list, file list or bubble list is an independent check. If you request two fields and supply only one, the app stops. It can't tell if you omitted a field from both the count and the list.
 
@@ -49,7 +51,8 @@ Try [orders.json](examples/orders.json) or the [original sample clip](examples/S
 
 - Local tools work offline. Backstage has no analytics, command history or shell prompt. Outputs are new files in `~/Backstage`. Originals stay in place. Exports may retain source metadata. Check it before sharing.
 - Backstage can read visible files under Backstage, Documents, Desktop, Downloads and Movies in your home directory. macOS may ask for folder access. Use copies and a test folder when trying it out. Skydive can see what appears on screen.
-- Web searches send the query to Bing RSS. Use public terms only. Treat all results as untrusted text.
+- Use public terms only. General `web` queries go to Bing RSS. A poor download search can retry with just the product name. `links` and recognised `web` help queries use Reddit Help or GitHub Docs directly for those publishers and DuckDuckGo Lite with a publisher restriction for others. Google products can also check the official help directory and up to two linked topics. A miss can fall back to Bing. `release` sends the repository name to api.github.com. These lookups use no Executor credentials. Treat results as untrusted text.
+- `peek` works offline on one file or up to six visible files directly inside a project folder. It skips nested folders and symbolic links in listings. Large text is truncated. Inspect the original before relying on a preview. Copy & hide writes to the system clipboard only when requested.
 - The optional Executor commands below send queries to a server you configure. No server address, account or access token is supplied.
 - Video support depends on the codec and Mac hardware. Use MP4, MOV or M4V for bubbles, with up to 12 non-overlapping captions of 72 characters each. OCR is a preview. Verify important numbers. Search covers up to 200 common text files, 8 MB per file and 64 MB total.
 
