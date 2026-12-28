@@ -1,11 +1,13 @@
 # Try to break the workflow
 
-Use the bundled demo or copies of the two [sample files](examples). Test one thing at a time. An issue with the command and the result you expected is useful even without a recording.
+Use the bundled demo or copies of the [sample files](examples). Test one thing at a time. An issue with the command and the result you expected is useful even without a recording.
 
 ## Things to try on a Mac
 
 | Try | Look for |
 |---|---|
+| Follow the [two-search example](README.md#try-a-web-search-and-a-file-search) while editing a note. | The editor stays visible. Check the website and booking time, and record any unexpected window that takes focus. |
+| Change the booking in a copy of Weekend.txt to 2:15 pm and repeat. | The answer should change to 2:15 pm. Check that the web query contains only the public venue, never your note contents. |
 | Open a fresh copy and run `tools`, then `demo` with Wi-Fi off. | The six-second MP4 has Ready?, Set! and Go! in order, two seconds each. |
 | Run `demo` with Command + Return and switch to another app. | The completion icon changes without stealing focus. Reopening shows the result. Escape clears it. |
 | Copy orders.json into Downloads. Ask Skydive for the first order total without naming a tool. | It opens Backstage, submits one JSON lookup and gets 127.55. Record if it chose a different route. |

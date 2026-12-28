@@ -1,22 +1,28 @@
 # Backstage for Skydive
 
-I asked Skydive to add speech bubbles to a video. It made each bubble in Keynote, cleaned up the background in Preview and put it into iMovie. Then it did the whole thing again for the next bubble.
-
-Backstage gives Skydive a small command box on your Mac. It can type one line, hand the rendering to FFmpeg and get back to what you were doing. You can use the same box yourself.
+Skydive can look something up without covering your work with a browser or Finder window. Press **Control + Option + B** and a small panel appears over the app you’re using. Skydive can search the web, check a local file and put both answers straight into your document. You can use the panel yourself, too.
 
 [**Download for Apple silicon**](https://github.com/saphid/skydive-backstage/releases/latest) · [Skydive instructions](Skydive.txt) · [Try the tests](TESTING.md)
 
-![Three frames from the included demo, showing Ready?, Set! and Go! in timed speech bubbles](assets/bubbles.png)
-
-## Try it with no setup
+## Try a web search and a file search
 
 1. Unzip the release, move **Backstage.app** to Applications and launch it. The app targets macOS 14 or newer on Apple silicon. It is ad hoc signed and has not been notarized by Apple. macOS may ask you to approve it. You can also [build from source](#build-from-source).
-2. Press **Control + Option + B** or click the stack icon in the menu bar.
-3. Type `demo` and press Return. Open the new six-second MP4 in `~/Backstage`. The sample is included. No account, personal file, Homebrew installation or separate Python install is needed.
+2. Save the [fictional booking note](https://raw.githubusercontent.com/saphid/skydive-backstage/main/examples/Weekend.txt) as `~/Downloads/Weekend.txt`. Open a blank note in your favourite editor.
+3. Add [Skydive.txt](Skydive.txt) to your existing Skydive custom instructions in ChatGPT settings. Keep Backstage running. Skydive has its own availability and system requirements.
+4. Ask Skydive to try this.
 
-To let Skydive use the app, add [Skydive.txt](Skydive.txt) to your existing Skydive custom instructions in ChatGPT settings. Keep Backstage running. Skydive has its own availability and system requirements.
+> Use Control + Option + B to open Backstage. Search the web for Taronga Zoo’s official site, then find the giraffe booking time in ~/Downloads/Weekend.txt. Put the domain and booking time into my open note. Keep my notes out of the web search.
 
-> Try asking Skydive “Run the Backstage demo in the background and tell me where the video ends up.”
+The answers to look for are **taronga.org.au** and **10:40 am**. The first comes from a live public search. The second comes from the sample file on your Mac.
+
+To try it by hand, open Backstage and run each line separately. Only the first command sends a query to the web.
+
+```text
+web Taronga Zoo official site
+find giraffe | ~/Downloads/Weekend.txt
+```
+
+No account or separate tool installation is needed for these searches. Type `demo` for an optional offline video export using the bundled clip.
 
 ![Backstage showing a value looked up in a sample JSON file](assets/panel.png)
 
