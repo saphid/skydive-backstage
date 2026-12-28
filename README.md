@@ -4,25 +4,22 @@ Skydive can look something up without covering your work with a browser or Finde
 
 [**Download for Apple silicon**](https://github.com/saphid/skydive-backstage/releases/latest) · [Skydive instructions](Skydive.txt) · [Try the tests](TESTING.md)
 
-## Try a web search and a file search
+## Try it in TextEdit
 
 1. Unzip the release, move **Backstage.app** to Applications and launch it. The app targets macOS 14 or newer on Apple silicon. It is ad hoc signed and has not been notarized by Apple. macOS may ask you to approve it. You can also [build from source](#build-from-source).
-2. Save the [fictional booking note](https://raw.githubusercontent.com/saphid/skydive-backstage/main/examples/Weekend.txt) as `~/Downloads/Weekend.txt`. Open a blank note in your favourite editor.
-3. Add [Skydive.txt](Skydive.txt) to your existing Skydive custom instructions in ChatGPT settings. Keep Backstage running. Skydive has its own availability and system requirements.
-4. Ask Skydive to try this.
+2. Add [Skydive.txt](Skydive.txt) to your existing Skydive custom instructions in ChatGPT settings. Keep Backstage running. Skydive has its own availability and system requirements.
+3. Open a blank document in Apple TextEdit and save it as **New Mac apps.rtf**. Leave it in front.
+4. Give Skydive the request below. No special forms or sample data are needed.
 
-> Use Control + Option + B to open Backstage. Search the web for Taronga Zoo’s official site, then find the giraffe booking time in ~/Downloads/Weekend.txt. Put the domain and booking time into my open note. Keep my notes out of the web search.
+> Find the official Mac download pages for OBS Studio, HandBrake and VLC. Press Control+Option+B for each Backstage web search. Check the panel before typing. After each search put the name and link in TextEdit, one per line. Save. No browser, Spotlight or downloads. Stop for any dialog.
 
-The answers to look for are **taronga.org.au** and **10:40 am**. The first comes from a live public search. The second comes from the sample file on your Mac.
+In our run the first search for OBS returned a clothing shop. Skydive shortened the query to `OBS Studio download` and tried again. It saved these three links without opening a browser.
 
-To try it by hand, open Backstage and run each line separately. Only the first command sends a query to the web.
+- [OBS Studio](https://obsproject.com/download)
+- [HandBrake](https://handbrake.fr/downloads.php)
+- [VLC](https://www.videolan.org/vlc/)
 
-```text
-web Taronga Zoo official site
-find giraffe | ~/Downloads/Weekend.txt
-```
-
-No account or separate tool installation is needed for these searches. Type `demo` for an optional offline video export using the bundled clip.
+To try it by hand, press **Control + Option + B**, type `web OBS Studio download` and press Return. Queries go to Bing RSS and results vary. Verify the publisher and domain before downloading anything.
 
 ![Backstage showing a value looked up in a sample JSON file](assets/panel.png)
 
