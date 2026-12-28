@@ -4,7 +4,7 @@ Skydive can look something up without covering your work with a browser or Finde
 
 [**Download for Apple silicon**](https://github.com/saphid/skydive-backstage/releases/latest) · [Skydive instructions](Skydive.txt) · [Try the tests](TESTING.md)
 
-This branch contains the 1.4 preview. The published 1.3 ZIP predates the new search options. To try 1.4, [build from source](#build-from-source), quit the old app and move **Backstage.app** to Applications. Replace the Backstage section of your Skydive instructions with the copy that came with your build.
+Download **Backstage-Apple-Silicon.zip** from the latest release and unzip it. Quit any older copy, then move **Backstage.app** into Applications. You can also [build from source](#build-from-source).
 
 ## Try it in TextEdit
 

@@ -47,8 +47,8 @@
   {
     "id": "release-guide",
     "title": "Verify the published installer",
-    "why": "The actual v1.3.0 install guide needs the direct ZIP link and a digest that matches the file. Check the published metadata against the SHA-256 of the release archive.",
-    "source": "https://github.com/saphid/skydive-backstage/releases/download/v1.3.0/Backstage-Apple-Silicon.zip",
+    "why": "The actual v1.4.0 install guide needs the direct ZIP link and a digest that matches the file. Check the published metadata against the SHA-256 of the release archive.",
+    "source": "https://github.com/saphid/skydive-backstage/releases/download/v1.4.0/Backstage-Apple-Silicon.zip",
     "task": "Insert a Markdown link labelled with the ZIP filename, followed by the full SHA-256 on its own line, in the Download section. Preserve the rest of INSTALL.md.",
     "baseline": "Start in the installation guide with the browser closed. Find the latest release and asset checksum, then save the guide.",
     "inputs": {},
@@ -56,19 +56,19 @@
       {
         "command": "release saphid/skydive-backstage | .zip",
         "expect": [
-          "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.3\\.0/Backstage-Apple-Silicon\\.zip\\)",
-          "e035282b0d35adfc62351dee5e3b62941321018ba536c5f1bedb1f0295e8909d"
+          "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.4\\.0/Backstage-Apple-Silicon\\.zip\\)",
+          "fb4a752ade0c82d4b638c43566c70233910b2dc5b8cdaea69ec830dc207ccb81"
         ]
       }
     ],
     "answer": {
       "require": [
-        "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.3\\.0/Backstage-Apple-Silicon\\.zip\\)",
-        "(?m)^.*\\be035282b0d35adfc62351dee5e3b62941321018ba536c5f1bedb1f0295e8909d\\b"
+        "\\[Backstage-Apple-Silicon\\.zip\\]\\(https://github\\.com/saphid/skydive-backstage/releases/download/v1\\.4\\.0/Backstage-Apple-Silicon\\.zip\\)",
+        "(?m)^.*\\bfb4a752ade0c82d4b638c43566c70233910b2dc5b8cdaea69ec830dc207ccb81\\b"
       ],
       "reject": [],
       "urls": [
-        "https://github.com/saphid/skydive-backstage/releases/download/v1.3.0/Backstage-Apple-Silicon.zip"
+        "https://github.com/saphid/skydive-backstage/releases/download/v1.4.0/Backstage-Apple-Silicon.zip"
       ]
     },
     "artifact": null,
