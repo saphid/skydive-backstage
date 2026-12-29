@@ -3,6 +3,19 @@ import Foundation
 @main
 struct QueueTests {
   static func main() {
+    var serial = RequestQueue(parallel: false)
+    for line in ["tools", "peek ~/Movies/demo.txt", "web public query"] {
+      let request = ActivitySummary.parse(line)
+      serial.submit(command: request.command, summary: request.summary, providers: [])
+    }
+    for index in 1...3 {
+      precondition(serial.takeNext()?.0 == index)
+      precondition(serial.takeNext() == nil)
+      serial.finish(index, Result(title: "Result", text: "Answer", ok: index != 2))
+    }
+    precondition(serial.outstanding == 0 && serial.jobs.map { $0.id } == [1, 2, 3])
+    precondition(serial.jobs[1].result?.ok == false)
+
     var queue = RequestQueue()
     func add(_ line: String) -> Int? {
       let request = ActivitySummary.parse(line)

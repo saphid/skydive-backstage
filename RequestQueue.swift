@@ -68,7 +68,11 @@ struct RequestQueue {
   private(set) var jobs: [Job] = []
   private(set) var selectedID: Int?
   private var nextID = 1
-  static let concurrency = 3
+  let concurrency: Int
+
+  init(parallel: Bool = true) {
+    concurrency = parallel ? 3 : 1
+  }
 
   var outstanding: Int { jobs.filter { $0.result == nil }.count }
   var selected: Job? {
@@ -110,7 +114,7 @@ struct RequestQueue {
       case .finished: break
       }
     }
-    guard running < Self.concurrency, let i = waiting, case .waiting(let work) = jobs[i].state
+    guard running < concurrency, let i = waiting, case .waiting(let work) = jobs[i].state
     else { return nil }
     jobs[i].state = .running
     return (jobs[i].id, jobs[i].summary, work)

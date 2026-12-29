@@ -337,6 +337,10 @@ def replay(c, folder, base, res, network, firecrawl=False, ardia=False):
                 cmd = step[attempt]
                 allowed = {
                     "find",
+                    "rg",
+                    "grep",
+                    "ripgrep",
+                    "files",
                     "peek",
                     "read",
                     "json",

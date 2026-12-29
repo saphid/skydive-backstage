@@ -21,6 +21,11 @@ struct ActivityTests {
       precondition(!result.summary.purpose.contains("private"))
       precondition(!result.summary.tool.contains("private"))
     }
+    for op in ["rg", "grep", "find", "ripgrep"] {
+      let request = ActivitySummary.parse("\(op) private phrase | ~/Movies/report")
+      precondition(request.summary.tool == "Ripgrep")
+      precondition(!request.summary.purpose.contains("private"))
+    }
     let long = String(repeating: "a", count: 53)
     precondition(
       ActivitySummary.parse("[\(long)] web test").summary.purpose == "Find public sources")

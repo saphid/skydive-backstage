@@ -37,6 +37,10 @@ In a fresh session, submit the three commands from the README without pausing fo
 
 Use `cancel waiting` during a longer batch. Active jobs should finish. Verify that a failed or cancelled item does not remove other replies. Check that an unresolved `links` request can be selected by number and refined even after another one completes.
 
+### Compare one worker with three
+
+Quit Backstage between trials to empty the queue. Use a normal launch for three workers and `open -a Backstage --args --serial` for one. Submit the same set of independent commands in both runs. Check that queued entries stay visible while the first runs, and that each full result belongs to the right number. For end-to-end comparisons, alternate the first mode, leave sources closed and measure from submitting the Skydive prompt until the correct file is saved. Count wrong answers and timeouts. Distinguish tasks where workers actually overlap from tasks requiring just one command. Internal lookups inside a command use identical settings in both modes.
+
 ## Check recent activity
 
 1. With TextEdit in front, try `[Verify local tools] tools` using Command + Return. Check that focus returns to the editor immediately and remains there as the status changes. The purpose should appear in the activity strip.

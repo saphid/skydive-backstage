@@ -83,7 +83,9 @@ def exercise(home):
     assert "orders.json" in preview and "127.55" in preview
     run("json keys | ~/Backstage/data set/orders.json", "orders")
     run("json .|system | ~/Backstage/data set/orders.json", success=False)
-    run("find red kite | ~/Backstage/data set", "notes.txt:2:Red Kite 42")
+    for op in ("find", "rg", "grep", "ripgrep"):
+        run(f"{op} red kite | ~/Backstage/data set", "notes.txt:2:Red Kite 42")
+    run("files NOTES | ~/Backstage/data set", "notes.txt")
     run("find other | ~/Backstage/data set", success=False)
     run("file 2 lines,unique | ~/Backstage/data set/notes.txt", "unique    3")
     run("file 2 lines | ~/Backstage/data set/notes.txt", success=False)

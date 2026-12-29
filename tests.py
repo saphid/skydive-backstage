@@ -670,6 +670,41 @@ class Tests(unittest.TestCase):
         self.file.write_text(lines[0] + "\n" + "X" * 3000 + lines[1])
         self.assertNotIn("linkLines", w.run(f"peek {self.file}"))
 
+    def test_ripgrep_aliases_pass_one_literal_argument(self):
+        with (
+            patch.object(w, "invoke", return_value="notes.txt:1:--hidden") as run,
+            patch.object(w, "fetch") as network,
+        ):
+            for op in ("rg", "ripgrep", "grep", "find"):
+                answer = w.run(f"{op} --hidden | {self.dir}")
+                self.assertTrue(answer["ok"])
+                args = run.call_args.args
+                self.assertEqual(args[0], "rg")
+                self.assertIn("--fixed-strings", args)
+                self.assertEqual(args[-3:], ("--", "--hidden", self.file))
+            network.assert_not_called()
+
+    def test_filename_search_returns_only_visible_paths(self):
+        sub = self.dir / "Nested folder"
+        sub.mkdir()
+        (sub / "Order  2.pdf").write_text("private contents")
+        (self.dir / ".order.txt").touch()
+        (self.dir / "order alias").symlink_to(self.file)
+        (self.dir / "order folder").symlink_to(sub)
+        with patch.object(w, "invoke") as invoke, patch.object(w, "fetch") as network:
+            self.assertEqual(
+                w.run(f"files ORDER | {self.dir}")["text"], "Nested folder/Order  2.pdf"
+            )
+            for cmd in (
+                f"files missing | {self.dir}",
+                f"files order | {self.home}",
+                f"files | {self.dir}",
+            ):
+                with self.assertRaises(w.Problem):
+                    w.run(cmd)
+            invoke.assert_not_called()
+            network.assert_not_called()
+
     def test_release_markdown(self):
         digest = "af" * 32
         url = "https://github.com/example/demo/releases/download/v2.0/Tool.zip"

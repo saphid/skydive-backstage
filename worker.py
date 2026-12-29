@@ -1237,10 +1237,48 @@ def peek(raw):
     return result
 
 
+def file_search(term, args):
+    check(
+        len(args) == 1 and args[0] and 0 < len(term) <= 200,
+        "Use files name | ~/Backstage/folder",
+    )
+    folder = local_path(args[0])
+    check(
+        folder.is_dir() and folder.parent != HOME, "Choose a specific project folder."
+    )
+    needle = term.casefold()
+    matches = []
+    # Bound traversal, skip hidden and linked entries, and never read file contents.
+    visited = 0
+    for base, dirs, names in os.walk(folder):
+        visited += 1 + len(names)
+        check(visited <= 20000, "Choose a smaller folder for filename search.")
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if not name.startswith(".") and not (Path(base) / name).is_symlink()
+        )
+        for name in sorted(names):
+            if name.startswith(".") or needle not in name.casefold():
+                continue
+            path = Path(base) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            relative = str(path.relative_to(folder))
+            if relative.isprintable():
+                matches.append(relative)
+            if len(matches) > 12:
+                return output(
+                    "First 12 filenames  ·  refine to narrow", "\n".join(matches[:12])
+                )
+    check(matches, "No matching filenames.")
+    return output(f"Matching filenames  ·  {len(matches)}", "\n".join(matches))
+
+
 def text_search(term, args):
     check(
         len(args) == 1 and args[0] and 0 < len(term) <= 200,
-        "Use find words | ~/Backstage/folder",
+        "Use rg exact phrase | ~/Backstage/folder",
     )
     source = local_path(args[0])
     check(source.is_dir() or source.is_file(), "Choose a readable file or folder.")
@@ -1290,7 +1328,7 @@ def text_search(term, args):
     check(hits, "No matching lines.")
     prefix = str(source if source.is_dir() else source.parent) + "/"
     return output(
-        "Matching lines  ·  up to 8",
+        "Ripgrep  ·  up to 8 matches",
         "\n".join(clean(x.removeprefix(prefix), 280) for x in hits[:8]),
     )
 
@@ -1648,7 +1686,9 @@ def run(request):
     if op == "tools":
         check(not q and not args, "Just type tools.")
         return tool_check()
-    if op == "find":
+    if op == "files":
+        return file_search(q, args)
+    if op in ("find", "rg", "grep", "ripgrep"):
         return text_search(q, args)
     if op == "json":
         return json_lookup(q, one(args))

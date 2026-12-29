@@ -8,7 +8,7 @@ Download **Backstage-Apple-Silicon.zip** from the latest release and unzip it. Q
 
 ## See recent activity
 
-The 1.5 preview adds a small activity panel and a request queue. [Build from source](#build-from-source) to use it. The published 1.4 installer predates these features.
+When upgrading to 1.5, replace the previous Backstage section of your Skydive instructions with [the new version](Skydive.txt). It tells Skydive how to queue work and label each action.
 
 Each command shows its tool and purpose in the lower-right corner of the screen. The status icon indicates running, completed, needs a choice or failed. After 12 seconds the panel shrinks to one line. Use the chevron to see the last five actions and their start times. The close button hides it until the next command. Right-click the menu bar icon to reopen the list, clear it, or turn off **Show activity on screen**. Turning it off clears the list.
 
@@ -18,7 +18,7 @@ Use a public-safe label up to 52 characters long. It is visible to anyone who ca
 
 ## Send independent commands together
 
-Press **Return** after each command. The field clears immediately, so you can start the next request. Backstage runs up to three at once and queues the rest. Submit dependent steps only after the input they need has finished.
+Press **Return** after each command. The field clears immediately, so you can start the next request. Backstage runs up to three at once and queues the rest. Submit dependent steps only after the input they need has finished. To run a single worker, quit Backstage and launch it with `open -a Backstage --args --serial`. This keeps the queue and runs one command at a time. A normal relaunch restores three workers. Lookups inside a single command can still run together.
 
 ~~~text
 [Find installers] downloads HandBrake | VLC | GIMP
@@ -48,7 +48,7 @@ The panel keeps replies in submission order even when they finish out of order. 
 
 To try it yourself, press **Control + Option + B**, type `links YouTube Shorts feed limit | Reddit autoplay` and press Return. Check the domains in the result. Press **Shift + Command + C** to copy the links and return to your document, then paste. Backstage only offers Copy & hide for a successful result. If articles tie, Backstage shows choices. Type `pick 1 2` to select article 2 for the first topic, or `retry 1 YouTube more specific terms` to refine just that topic. Use the same publisher. Ready links stay in order. The full batch can be copied once every item is resolved. If several requests are visible, select the relevant result number before refining it.
 
-For local work, try `peek ~/Movies/Project` on a small project folder. It shows the visible filenames and sizes, text previews, text from images or the first PDF page, and video dimensions and durations. Use `find invoice | ~/Movies/Project` for a literal match across text files. When the preview contains a single complete TXT or Markdown file, **Shift + Command + L** copies the lines containing HTTP or HTTPS links and hides the panel. Check the lines before pasting. OCR and truncated previews do not offer this shortcut.
+For local work, try `peek ~/Movies/Project` on a small project folder. It shows the visible filenames and sizes, text previews, text from images or the first PDF page, and video dimensions and durations. Use `rg invoice | ~/Movies/Project` to search text before opening files. `rg`, `grep`, `ripgrep` and `find` all use the bundled ripgrep for case-insensitive literal matches, with relative filenames and line numbers. These commands do not accept shell options or regular expressions. To locate files by name only, use `files invoice | ~/Movies/Project` on a specific subfolder. This returns up to twelve relative paths without reading contents. Both folder searches skip hidden entries and symlinks. When the preview contains a single complete TXT or Markdown file, **Shift + Command + L** copies the lines containing HTTP or HTTPS links and hides the panel. Check the lines before pasting. OCR and truncated previews do not offer this shortcut.
 
 ![Backstage showing a value looked up in a sample JSON file](assets/panel.png)
 
@@ -67,7 +67,8 @@ Type `tools` to check the installation or `help` for examples. Replace the paths
 | Extract pages in increasing order | `pages 1-3,5 \| ~/Downloads/full.pdf` |
 | Read a PDF page or recognise text in an image | `read 2 \| ~/Downloads/scan.pdf` · `read 1 \| ~/Desktop/photo.png` |
 | Resize the longest side and convert to JPEG or PNG | `resize 1200 jpeg \| ~/Desktop/photo.png` |
-| Find literal text or count lines | `find exact phrase \| ~/Documents/Notes` · `file 2 lines,unique \| ~/Downloads/events.txt` |
+| Search filenames | `files invoice \| ~/Documents/Notes` |
+| Find literal text or count lines | `rg exact phrase \| ~/Documents/Notes` · `file 2 lines,unique \| ~/Downloads/events.txt` |
 | Inspect JSON | `json keys \| ~/Downloads/orders.json` · `json orders.0.total \| ~/Downloads/orders.json` |
 | Make prefixed copies of four files | `prefix trip- \| 4 \| ~/Backstage/Picks` |
 | Preview a file or project folder | `peek ~/Movies/Project` |

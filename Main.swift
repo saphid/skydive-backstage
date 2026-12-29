@@ -19,7 +19,8 @@ let commands = """
   resize 1200 jpeg | ~/Downloads/image.png
   pages 1-3,5 | ~/Downloads/full.pdf
   merge 2 | ~/Downloads/a.pdf | ~/Downloads/b.pdf
-  find exact phrase | ~/Documents/Notes
+  rg exact phrase | ~/Documents/Notes    ·    ripgrep in files
+  files invoice | ~/Documents/Notes    ·    filenames only
   json orders.0.total | ~/Downloads/data.json
   clip 2-8 | ~/Movies/clip.mp4
   frame 1.5 | ~/Movies/clip.mp4
@@ -82,7 +83,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
   let resultsButton = NSButton()
   var tray: NSStatusItem!
   var keyRef: EventHotKeyRef?
-  var queue = RequestQueue()
+  var queue = RequestQueue(parallel: !CommandLine.arguments.contains("--serial"))
   var busy: Bool { queue.outstanding > 0 }
   var latest: Result? { queue.selected?.result }
   var notice: String?
@@ -447,7 +448,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NS
       "catalog": "Index public help titles locally    ·    catalog youtube",
       "pick": "pick row number then choice    ·    pick 1 2",
       "retry": "retry row publisher topic    ·    retry 1 Gmail filters",
-      "find": "find exact phrase | file or folder",
+      "files": "Find filenames   ·   files name | folder",
+      "find": "Ripgrep   ·   rg exact phrase | file or folder",
+      "grep": "Ripgrep   ·   grep exact phrase | file or folder",
+      "ripgrep": "Ripgrep   ·   ripgrep exact phrase | file or folder",
+      "rg": "Ripgrep   ·   rg exact phrase | file or folder",
       "json": "json orders.0.total | file.json    ·    or json keys",
       "read": "read 1 | image or PDF path",
       "pages": "pages 1-3,5 | full path to PDF",

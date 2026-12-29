@@ -16,7 +16,8 @@ struct ActivitySummary: Equatable {
     "pick": ("Article selection", "Resolve a choice in the link list"),
     "retry": ("Help search", "Refine an unresolved topic"),
     "peek": ("Local preview", "Check files without opening them"),
-    "find": ("Text search", "Find matching lines in local files"),
+    "files": ("Filename search", "Locate files by name"),
+    "find": ("Ripgrep", "Find matching lines in local files"),
     "json": ("JSON lookup", "Read a field from a local file"),
     "read": ("Text recognition", "Read text from an image or PDF"),
     "file": ("File details", "Check size, duration or contents"),
@@ -60,7 +61,8 @@ struct ActivitySummary: Equatable {
       }
     }
     let op = command.split(separator: " ", maxSplits: 1).first?.lowercased() ?? ""
-    guard let (name, fallback) = labels[op] else {
+    let key = ["rg", "grep", "ripgrep"].contains(op) ? "find" : op
+    guard let (name, fallback) = labels[key] else {
       return (
         command, ActivitySummary(tool: "Unknown command", purpose: "Check the command format")
       )
