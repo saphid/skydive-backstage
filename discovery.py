@@ -93,9 +93,18 @@ def remember(home, key, rows):
     try:
         with closing(open_catalog(home)) as db, db:
             db.execute("DELETE FROM pages WHERE retrieved < ?", (now - TTL,))
-            for url, title in list(unique.items())[:500]:
-                db.execute("DELETE FROM pages WHERE publisher=? AND url=?", (key, url))
-                db.execute("INSERT INTO pages VALUES(?,?,?,?)", (key, title, url, now))
+            # Publisher and URL are unindexed in FTS5. Scan once for the whole batch.
+            batch = list(unique.items())[:500]
+            urls = [url for url, _ in batch]
+            placeholders = ",".join("?" for _ in urls)
+            db.execute(
+                f"DELETE FROM pages WHERE publisher=? AND url IN ({placeholders})",
+                (key, *urls),
+            )
+            db.executemany(
+                "INSERT INTO pages VALUES(?,?,?,?)",
+                ((key, title, url, now) for url, title in batch),
+            )
             db.execute(
                 "DELETE FROM pages WHERE rowid IN (SELECT rowid FROM pages ORDER BY rowid DESC LIMIT -1 OFFSET 5000)"
             )

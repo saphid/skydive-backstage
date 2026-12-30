@@ -424,6 +424,28 @@ class Tests(unittest.TestCase):
         with patch.object(w.time, "time", return_value=w.time.time() + w.d.TTL + 5):
             self.assertFalse(w.d.cached(self.home, "youtube", "trim videos"))
 
+    def test_catalog_batch_replaces_only_first_500_distinct_urls(self):
+        rows = [
+            (f"Original {i}", f"https://example.invalid/{i}", "discarded")
+            for i in range(501)
+        ]
+        w.d.remember(self.home, "other", rows[:1])
+        w.d.remember(self.home, "youtube", [rows[0], rows[-1]])
+        w.d.remember(self.home, "youtube", rows + [("Updated", rows[0][1], "")])
+        with w.d.closing(w.d.open_catalog(self.home)) as db:
+            actual = db.execute(
+                "SELECT publisher,title,url FROM pages ORDER BY rowid"
+            ).fetchall()
+        self.assertEqual(
+            actual,
+            [
+                ("other", "Original 0", rows[0][1]),
+                ("youtube", "Original 500", rows[-1][1]),
+                ("youtube", "Updated", rows[0][1]),
+            ]
+            + [("youtube", title, url) for title, url, _ in rows[1:500]],
+        )
+
     def test_catalog_collects_nested_topics_only(self):
         with patch.object(
             w,
